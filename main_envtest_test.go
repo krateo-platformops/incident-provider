@@ -36,8 +36,9 @@ type record struct {
 
 // recorder is a slog handler that keeps every record, Debug included.
 type recorder struct {
-	mu   *sync.Mutex
-	recs *[]record
+	mu    *sync.Mutex
+	recs  *[]record
+	attrs []slog.Attr // from WithAttrs: the request a controller logs for
 }
 
 func (recorder) Enabled(context.Context, slog.Level) bool { return true }
@@ -45,12 +46,18 @@ func (r recorder) Handle(_ context.Context, rec slog.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var attrs []string
+	for _, a := range r.attrs {
+		attrs = append(attrs, a.String())
+	}
 	rec.Attrs(func(a slog.Attr) bool { attrs = append(attrs, a.String()); return true })
 	*r.recs = append(*r.recs, record{rec.Level, rec.Message, strings.Join(attrs, " ")})
 	return nil
 }
-func (r recorder) WithAttrs([]slog.Attr) slog.Handler { return r }
-func (r recorder) WithGroup(string) slog.Handler      { return r }
+func (r recorder) WithAttrs(a []slog.Attr) slog.Handler {
+	r.attrs = append(append([]slog.Attr(nil), r.attrs...), a...)
+	return r
+}
+func (r recorder) WithGroup(string) slog.Handler { return r }
 
 // TestTheProcessManagerStartsEnvtest starts the manager the process runs, not one the test builds:
 // from 0.15.0 to 0.17.1 it could not be created, while every test with its own manager passed.
@@ -76,7 +83,7 @@ func TestTheProcessManagerStartsEnvtest(t *testing.T) {
 
 	const checks = "default"
 	const retention = 10 * time.Second
-	o := option.ControllerOptions{Timeout: 30 * time.Second, Options: controller.Options{Logger: logging.NewSlogLogger(*slog.New(recorder{&mu, &recs})),
+	o := option.ControllerOptions{Timeout: 30 * time.Second, Options: controller.Options{Logger: logging.NewSlogLogger(*slog.New(recorder{mu: &mu, recs: &recs})),
 		MaxConcurrentReconciles: 1, PollInterval: time.Second, GlobalRateLimiter: ratelimiter.NewGlobal(100)}}
 	pods := incident.CheckPods{Namespace: checks, Template: corev1.PodSpec{}, Timeout: time.Minute}
 	mgr, err := newManager(cfg, runOptions{syncPeriod: time.Hour, metricsAddr: "0", probeAddr: "0", checksNamespace: checks,
@@ -173,15 +180,18 @@ func TestTheProcessManagerStartsEnvtest(t *testing.T) {
 		// The deletion event reaches the Incident controller, which finds the object gone.
 		var gone bool
 		for end := time.Now().Add(30 * time.Second); time.Now().Before(end) && !gone; time.Sleep(200 * time.Millisecond) {
-			for _, r := range snapshot() {
-				if r.level == slog.LevelDebug && strings.Contains(r.msg, "Managed resource is gone") {
+			// Only records after the first subtest, and only the one that names the retained request: the
+			// Closed incident of the first subtest passes its retention too and logs the same line.
+			for _, r := range snapshot()[before:] {
+				if r.level == slog.LevelDebug && strings.Contains(r.msg, "Managed resource is gone") &&
+					strings.Contains(r.attrs, "default/retained") {
 					gone = true
 				}
 			}
 		}
 		if !gone {
 			all := snapshot()
-			t.Fatalf("control failed: no Debug \"Managed resource is gone\" among %d records; the recorder or the NotFound path does not work: %v", len(all), all)
+			t.Fatalf("control failed: no Debug \"Managed resource is gone\" naming default/retained among %d records; the recorder or the NotFound path does not work: %v", len(all), all)
 		}
 		// Let anything late arrive before reading the errors.
 		time.Sleep(3 * time.Second)
