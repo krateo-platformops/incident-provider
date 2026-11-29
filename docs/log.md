@@ -12,6 +12,21 @@ timestamp: 2026-11-10T00:00:00Z
 Curated history — notable changes and decisions, newest first. Full release
 notes live in GitHub Releases. Entries record what was true when written.
 
+## 2026-11-29 — provider-runtime v1.22.0: a deletion is not an error (unreleased)
+
+- provider-runtime moves from v1.8.2 to v1.22.0 (controller-runtime v0.25, Kubernetes libraries
+  v0.37). No incident-provider code changed: the module built and every test passed as it was.
+- One ERROR line went away. A retention deletion or the Closed transition removes the incident the
+  managed reconciler was just asked about; v1.8.2 logged that as `Cannot get managed resource` with
+  a NotFound, and v1.22.0 ends the reconcile at Debug (`Managed resource is gone`).
+- Not changed: a write that races another writer still logs a conflict (`object has been modified`)
+  at ERROR in some provider-runtime paths (adding the finalizer, updating the external resource).
+  That is provider-runtime behaviour.
+- `main_envtest_test.go` now also reads every line the process' manager logs while a Resolved
+  incident passes its retention: no ERROR, the object deleted, and the Debug line naming that incident
+  as the planted control. Both checks share one manager, as a controller name registers once per process.
+- The envtest control plane in the Makefile moves to Kubernetes 1.37 (controller-runtime release-0.25).
+
 ## 2026-11-22 — a check that cannot answer is sent back at once (unreleased)
 
 - A precondition or verify whose **first** run in an analysis exits with neither 0 nor 1 is a

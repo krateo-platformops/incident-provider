@@ -9,9 +9,9 @@ CHECK_IMAGE ?= ghcr.io/krateo-platformops/incident-provider-check
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 # The control plane of the real-API-server tests (build tag integration). setup-envtest is pinned
-# to the head of controller-runtime's release-0.23 branch, the controller-runtime in go.mod.
-ENVTEST_K8S_VERSION ?= 1.35.x
-SETUP_ENVTEST ?= go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.0.0-20260305142021-f9589b9f2b9d
+# to the head of controller-runtime's release-0.25 branch, the controller-runtime in go.mod.
+ENVTEST_K8S_VERSION ?= 1.37.x
+SETUP_ENVTEST ?= go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.0.0-20261103101737-9603adbb18be
 
 .PHONY: help
 help: ## print this help
