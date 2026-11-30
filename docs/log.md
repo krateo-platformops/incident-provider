@@ -12,6 +12,16 @@ timestamp: 2026-11-10T00:00:00Z
 Curated history — notable changes and decisions, newest first. Full release
 notes live in GitHub Releases. Entries record what was true when written.
 
+## 2026-11-30 — provider-runtime v1.23.0: conflicts requeue quietly (0.17.3, unreleased)
+
+- provider-runtime moves from v1.22.0 to v1.23.0. A conflict at Update or Delete of the managed
+  resource now gives a rate-limited requeue with a nil error: no ReconcileError, no Warning event,
+  and the line is logged at Debug. The seven reconciler sites that can meet a conflict log it at Debug.
+- Not changed: a conflict on a status write is still an error, by design in provider-runtime.
+- `conflict_envtest_test.go` is a new regression test (build tag `integration`, envtest). It injects
+  conflicts at each site and reads the manager's log lines, the events and the reconcile results.
+  The test needs the OpenTelemetry SDK, now a direct requirement in go.mod.
+
 ## 2026-11-29 — provider-runtime v1.22.0: a deletion is not an error (unreleased)
 
 - provider-runtime moves from v1.8.2 to v1.22.0 (controller-runtime v0.25, Kubernetes libraries
