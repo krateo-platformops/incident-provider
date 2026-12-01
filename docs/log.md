@@ -12,6 +12,22 @@ timestamp: 2026-11-10T00:00:00Z
 Curated history — notable changes and decisions, newest first. Full release
 notes live in GitHub Releases. Entries record what was true when written.
 
+## 2026-12-01 — provider-runtime v1.27.0: both finalizer names, and a live read on a status conflict (unreleased)
+
+- provider-runtime moves from v1.23.0 to v1.27.0. v1.27.0 is the first of two releases that move the
+  runtime finalizer from `finalizer.managedresource.krateo.io` to `managedresource.krateo.io/finalizer`:
+  it still adds only the old name, treats either as present and removes both. v1.28.0 will write the new one.
+- The Closed-incident controller (`closed.go`) acts on the runtime's finalizer itself, on objects the
+  runtime does not reconcile. It now matches every name in `reconciler.FinalizerNames()`, both for the
+  "is there anything to finalize" check and for the list it strips. Before, a Closed incident that carried only
+  the new name would have kept its finalizer and hung on delete once v1.28.0 is taken.
+- `reconciler.FinalizerName` is deprecated in v1.27.0; no code here uses it any more.
+- The Incident reconciler is built with `reconciler.WithAPIReader(mgr.GetAPIReader())`
+  (`newReconciler`). A status-write conflict error now carries the live resourceVersion and generation,
+  the status keys that differ and the newest managedFields entry. Nothing is decided from that read.
+- Checked and unchanged: this module has no `ratelimit.Sink` implementation (v1.26.0's `Observe(ctx, Signal)`
+  change); v1.24.0's error hook and v1.25.0's `ErrCreateWithheldByPolicy` are opt-in and unused here.
+
 ## 2026-11-30 — provider-runtime v1.23.0: conflicts requeue quietly (0.17.3, unreleased)
 
 - provider-runtime moves from v1.22.0 to v1.23.0. A conflict at Update or Delete of the managed

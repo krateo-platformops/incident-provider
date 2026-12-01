@@ -23,6 +23,11 @@ import (
 
 func closedFixture(t *testing.T, resolvedAgo time.Duration, deleting bool) (*closedReconciler, client.Client, *v1alpha1.Incident, time.Time) {
 	t.Helper()
+	return closedFixtureWith(t, resolvedAgo, deleting, reconciler.FinalizerNames()[0])
+}
+
+func closedFixtureWith(t *testing.T, resolvedAgo time.Duration, deleting bool, finalizers ...string) (*closedReconciler, client.Client, *v1alpha1.Incident, time.Time) {
+	t.Helper()
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, v1alpha1.SchemeBuilder.AddToScheme} {
 		if err := add(s); err != nil {
@@ -31,7 +36,7 @@ func closedFixture(t *testing.T, resolvedAgo time.Duration, deleting bool) (*clo
 	}
 	now := time.Date(2026, 11, 17, 8, 0, 0, 0, time.UTC)
 	inc := &v1alpha1.Incident{
-		ObjectMeta: metav1.ObjectMeta{Name: "closed-1", Namespace: "krateo-system", UID: "u-1", Finalizers: []string{reconciler.FinalizerName}},
+		ObjectMeta: metav1.ObjectMeta{Name: "closed-1", Namespace: "krateo-system", UID: "u-1", Finalizers: finalizers},
 		Spec:       v1alpha1.IncidentSpec{AlertRef: v1alpha1.AlertRef{Name: "a", Namespace: "krateo-system"}, Closed: true},
 		Status: v1alpha1.IncidentStatus{State: v1alpha1.StateClosed,
 			Resolution: &v1alpha1.Resolution{By: v1alpha1.ResolvedByUser, At: metav1.NewTime(now.Add(-resolvedAgo))}},
@@ -126,5 +131,58 @@ func TestClosedFinalize(t *testing.T) {
 	}
 	if err := kube.Get(context.Background(), types.NamespacedName{Namespace: "krateo-checks", Name: "other-cm"}, &corev1.ConfigMap{}); err != nil {
 		t.Errorf("another incident's ConfigMap was deleted: %v", err)
+	}
+}
+
+// A Closed incident is finalized whichever name the runtime put on it, and a finalizer that is
+// not the runtime's survives. The new name is the one provider-runtime v1.28.0 starts writing.
+func TestClosedFinalizeNames(t *testing.T) {
+	const old, qualified, other = "finalizer.managedresource.krateo.io", "managedresource.krateo.io/finalizer", "example.com/other"
+	for _, tc := range []struct {
+		name      string
+		fins      []string
+		wantGone  bool
+		wantFinal []string
+	}{
+		{"old name only", []string{old}, true, nil},
+		{"new name only", []string{qualified}, true, nil},
+		{"both names", []string{old, qualified}, true, nil},
+		{"new name and another controller's", []string{qualified, other}, false, []string{other}},
+		{"old name and another controller's", []string{other, old}, false, []string{other}},
+		{"only another controller's: untouched", []string{other}, false, []string{other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, kube, inc, _ := closedFixtureWith(t, time.Hour, true, tc.fins...)
+			if _, err := r.Reconcile(context.Background(), reqOf(inc)); err != nil {
+				t.Fatal(err)
+			}
+			var got v1alpha1.Incident
+			err := kube.Get(context.Background(), client.ObjectKeyFromObject(inc), &got)
+			if tc.wantGone {
+				if !apierrors.IsNotFound(err) {
+					t.Fatalf("incident still present (err=%v, finalizers=%v)", err, got.Finalizers)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Finalizers) != len(tc.wantFinal) || (len(tc.wantFinal) > 0 && got.Finalizers[0] != tc.wantFinal[0]) {
+				t.Errorf("finalizers = %v, want %v", got.Finalizers, tc.wantFinal)
+			}
+		})
+	}
+}
+
+// The runtime's accepted names are the two this provider's tests spell out; a change there is
+// a reason to revisit them.
+func TestRuntimeFinalizerNames(t *testing.T) {
+	for _, n := range []string{"finalizer.managedresource.krateo.io", "managedresource.krateo.io/finalizer"} {
+		if !isRuntimeFinalizer(n) {
+			t.Errorf("%s is not recognised as the runtime's finalizer", n)
+		}
+	}
+	if isRuntimeFinalizer("example.com/other") {
+		t.Error("another controller's finalizer recognised as the runtime's")
 	}
 }
