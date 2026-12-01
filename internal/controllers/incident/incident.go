@@ -99,19 +99,9 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		}
 	}
 
-	r := reconciler.NewReconciler(mgr,
-		resource.ManagedKind(v1alpha1.IncidentGroupVersionKind),
-		// Alerts are read past the cache, one at a time: no informer on every Alert, and a
-		// missing Alert CRD is one failed read, not a cache that never syncs.
-		reconciler.WithExternalConnecter(&connector{kube: mgr.GetClient(), alerts: mgr.GetAPIReader(), cfg: cfg, pods: o.Pods,
-			runs: runs, alertReads: newLastRuns(), discovery: disc, targetReads: newTargetReads(), crds: crds, reader: mgr.GetAPIReader(),
-			log: log, rec: rec}),
-		reconciler.WithPollInterval(cfg.PollInterval),
-		reconciler.WithPollIntervalHook(runs.pollIntervalHook),
-		reconciler.WithLogger(log),
-		reconciler.WithRecorder(rec),
-		reconciler.WithTimeout(o.Controller.Timeout),
-	)
+	r := newReconciler(mgr, &connector{kube: mgr.GetClient(), alerts: mgr.GetAPIReader(), cfg: cfg, pods: o.Pods,
+		runs: runs, alertReads: newLastRuns(), discovery: disc, targetReads: newTargetReads(), crds: crds, reader: mgr.GetAPIReader(),
+		log: log, rec: rec}, cfg, runs, log, rec, o.Controller.Timeout)
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
@@ -119,6 +109,24 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		For(&v1alpha1.Incident{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(incidentOfPod)).
 		Complete(ratelimiter.New(name, r, o.Controller.GlobalRateLimiter))
+}
+
+// newReconciler builds the Incident reconciler. Alerts are read past the cache, one at a time: no
+// informer on every Alert, and a missing Alert CRD is one failed read, not a cache that never
+// syncs. The live API reader is for a status-write conflict only: its error then carries the live
+// resourceVersion and generation, the status keys that differ and the newest managedFields entry,
+// which says who wrote last. Nothing is decided from that read.
+func newReconciler(mgr ctrl.Manager, conn reconciler.ExternalConnecter, cfg Config, runs *lastRuns, log logging.Logger, rec event.Recorder, timeout time.Duration) *reconciler.Reconciler {
+	return reconciler.NewReconciler(mgr,
+		resource.ManagedKind(v1alpha1.IncidentGroupVersionKind),
+		reconciler.WithExternalConnecter(conn),
+		reconciler.WithPollInterval(cfg.PollInterval),
+		reconciler.WithPollIntervalHook(runs.pollIntervalHook),
+		reconciler.WithLogger(log),
+		reconciler.WithRecorder(rec),
+		reconciler.WithTimeout(timeout),
+		reconciler.WithAPIReader(mgr.GetAPIReader()),
+	)
 }
 
 // incidentOfPod maps a check pod to its Incident, so a finished check is read at once.

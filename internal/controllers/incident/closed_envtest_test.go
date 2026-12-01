@@ -38,8 +38,8 @@ func TestClosedEnvtest(t *testing.T) {
 	patchSpec(ctx, t, kube, inc, `{"spec":{"closed":true}}`)
 	eventually(t, "it turns Closed", func() bool { return get(ctx, t, kube, inc).Status.State == v1alpha1.StateClosed })
 	eventually(t, "a Closed incident leaves the manager's cache", func() bool { return !cached(inc) })
-	if f := get(ctx, t, kube, inc).Finalizers; len(f) == 0 || f[0] != reconciler.FinalizerName {
-		t.Fatalf("finalizers = %v, want %s still on the Closed incident", f, reconciler.FinalizerName)
+	if f := get(ctx, t, kube, inc).Finalizers; len(f) == 0 || !isRuntimeFinalizer(f[0]) {
+		t.Fatalf("finalizers = %v, want the runtime's finalizer (%v) still on the Closed incident", f, reconciler.FinalizerNames())
 	}
 
 	t.Run("deleting a Closed incident completes and removes its check ConfigMap", func(t *testing.T) {

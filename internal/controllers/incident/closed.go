@@ -14,7 +14,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -118,10 +117,31 @@ func (r *closedReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 	return retain(ctx, r.kube, inc, r.cfg, r.now(), r.log)
 }
 
+// isRuntimeFinalizer reports whether f is a finalizer provider-runtime owns, under either of the
+// names it accepts (the runtime is moving from finalizer.managedresource.krateo.io to
+// managedresource.krateo.io/finalizer, and removes both).
+func isRuntimeFinalizer(f string) bool {
+	for _, n := range reconciler.FinalizerNames() {
+		if f == n {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRuntimeFinalizer(fs []string) bool {
+	for _, f := range fs {
+		if isRuntimeFinalizer(f) {
+			return true
+		}
+	}
+	return false
+}
+
 // finalize deletes the incident's check pods and ConfigMaps, then removes provider-runtime's
 // finalizer with a merge patch that carries the resourceVersion read.
 func (r *closedReconciler) finalize(ctx context.Context, m *metav1.PartialObjectMetadata) error {
-	if !controllerutil.ContainsFinalizer(m, reconciler.FinalizerName) {
+	if !hasRuntimeFinalizer(m.GetFinalizers()) {
 		return nil
 	}
 	sel := client.MatchingLabels{labelIncidentUID: string(m.UID)}
@@ -145,7 +165,7 @@ func (r *closedReconciler) finalize(ctx context.Context, m *metav1.PartialObject
 	}
 	var keep []string
 	for _, f := range m.GetFinalizers() {
-		if f != reconciler.FinalizerName {
+		if !isRuntimeFinalizer(f) {
 			keep = append(keep, f)
 		}
 	}

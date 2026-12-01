@@ -30,7 +30,7 @@ func resolvedFixture(t *testing.T, state v1alpha1.State, resolvedAgo time.Durati
 	}
 	now := time.Date(2026, 11, 21, 17, 0, 0, 0, time.UTC)
 	inc := &v1alpha1.Incident{
-		ObjectMeta: metav1.ObjectMeta{Name: "resolved-1", Namespace: "krateo-system", UID: "u-1", Finalizers: []string{reconciler.FinalizerName}},
+		ObjectMeta: metav1.ObjectMeta{Name: "resolved-1", Namespace: "krateo-system", UID: "u-1", Finalizers: reconciler.FinalizerNames()[:1]},
 		Spec:       v1alpha1.IncidentSpec{AlertRef: v1alpha1.AlertRef{Name: "a", Namespace: "krateo-system"}},
 		Status: v1alpha1.IncidentStatus{State: state,
 			Resolution: &v1alpha1.Resolution{By: v1alpha1.ResolvedByVerify, At: metav1.NewTime(now.Add(-resolvedAgo))}},
