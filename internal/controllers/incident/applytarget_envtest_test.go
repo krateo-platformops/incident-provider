@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -88,6 +89,9 @@ const poll = time.Second
 // envMgr is the manager of the envtest started last, for tests that read its cache.
 var envMgr ctrl.Manager
 
+// envConfig is the REST config of the envtest started last.
+var envConfig *rest.Config
+
 // startEnvtest starts an API server with the Incident and widget CRDs, and a manager running the
 // Incident reconciler with disc as its discovery, polling every poll. The checks namespace and
 // demo exist. edits change the controller's Config.
@@ -153,7 +157,7 @@ func startEnvtest(t *testing.T, edits ...func(*Config)) (context.Context, client
 	if err := SetupResolved(mgr, opts); err != nil {
 		t.Fatal(err)
 	}
-	envMgr = mgr
+	envMgr, envConfig = mgr, cfg
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() {
