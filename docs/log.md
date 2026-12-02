@@ -12,6 +12,18 @@ timestamp: 2026-11-10T00:00:00Z
 Curated history — notable changes and decisions, newest first. Full release
 notes live in GitHub Releases. Entries record what was true when written.
 
+## 2026-12-02 — provider-runtime v1.28.0: the runtime writes the qualified finalizer name (unreleased)
+
+- provider-runtime moves from v1.27.0 to v1.28.0. The runtime now adds `managedresource.krateo.io/finalizer`
+  and, on the first live pass, swaps `finalizer.managedresource.krateo.io` for it: one metadata write per
+  existing Incident, nothing else differs.
+- Closed incidents are not reconciled by the runtime, so they keep the old name. `closed.go` already matches
+  every name in `reconciler.FinalizerNames()`, so deleting one still completes with either name. No code change.
+- New envtest `TestFinalizerMigrationEnvtest` (build tag `integration`): a live Incident with the old name ends
+  with the new one through exactly one write, same UID; a Closed one carrying either name is deleted.
+- Do not pin this release on a cluster whose live incident-provider is below 0.17.4 (v1.27.0): a rollback
+  below v1.27.0 leaves deletions hanging on a finalizer nothing removes.
+
 ## 2026-12-01 — provider-runtime v1.27.0: both finalizer names, and a live read on a status conflict (unreleased)
 
 - provider-runtime moves from v1.23.0 to v1.27.0. v1.27.0 is the first of two releases that move the

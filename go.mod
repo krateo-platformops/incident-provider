@@ -8,7 +8,7 @@ require (
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-cmp v0.7.0
 	github.com/krateo-platformops/plumbing v1.102.0
-	github.com/krateo-platformops/provider-runtime v1.27.0
+	github.com/krateo-platformops/provider-runtime v1.28.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	k8s.io/api v0.37.2
 	k8s.io/apiextensions-apiserver v0.37.2
