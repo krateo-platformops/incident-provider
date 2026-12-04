@@ -21,7 +21,7 @@ on:
 
 jobs:
   release-oci:
-    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@7da11cb60cee5cbfc7d9e8c9328692807b43cefd # 2.0.0
+    uses: krateo-platformops/.github/.github/workflows/release-oci.yaml@5da099340d33853b376b04f97f31dc27730fac41 # 3.5.1
     permissions:
       contents: read
       packages: write
