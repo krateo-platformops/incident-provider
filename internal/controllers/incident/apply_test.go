@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"github.com/krateo-platformops/plumbing/endpoints"
 	"math/big"
 	"reflect"
 	"strings"
@@ -363,10 +364,10 @@ func TestApplyRejects(t *testing.T) {
 			reason: "alice has no Krateo login credentials: log in again",
 		},
 		{
-			name:   "someone else's certificate",
+			name:   "someone else's certificate is no one's credential",
 			apply:  newApply("a", now),
 			objs:   []client.Object{newIncident(v1alpha1.StateOpen), credentials(t, "alice", "mallory", valid)},
-			reason: "the credentials of alice are for mallory",
+			reason: "alice has no Krateo login credentials: log in again",
 		},
 		{
 			name:   "login expires during the run",
@@ -806,5 +807,69 @@ func TestApplyObserveCannotTellReadyWhenThePodCannotBeRead(t *testing.T) {
 	}
 	if reconciler.IsReadyAssessed(err) {
 		t.Errorf("a failed read of the apply pod must leave Ready to the runtime: %v", err)
+	}
+}
+
+// sessionSecret is a session Secret named name, holding a client certificate issued to cn.
+func sessionSecret(t *testing.T, name, cn string, annotations map[string]string) *corev1.Secret {
+	t.Helper()
+	sec := credentials(t, cn, cn, policyAt.Add(48*time.Hour))
+	sec.Name = name
+	sec.Annotations = annotations
+	return sec
+}
+
+func TestKubeconfigOfFindsTheSessionSecret(t *testing.T) {
+	now := policyAt.Add(time.Hour)
+	const notLoggedIn = "log in again"
+	// john.doe's exact Secret is john.doe-clientconfig, its legacy one johndoe-clientconfig,
+	// which john.doe and johndoe share.
+	exact := sessionSecret(t, "john.doe-clientconfig", "john.doe", nil)
+	legacyOwn := sessionSecret(t, "johndoe-clientconfig", "john.doe", nil)
+	legacyOther := sessionSecret(t, "johndoe-clientconfig", "johndoe", nil)
+	annotatedOther := sessionSecret(t, "johndoe-clientconfig", "johndoe", map[string]string{endpoints.UsernameAnnotation: "johndoe"})
+	plain := sessionSecret(t, "alice-clientconfig", "alice", nil)
+
+	cases := []struct {
+		name     string
+		username string
+		objs     []client.Object
+		want     *corev1.Secret // the Secret whose certificate the kubeconfig must carry; nil: refused
+	}{
+		{"dotted user, exact Secret present", "john.doe", []client.Object{exact}, exact},
+		{"control: dotted user, exact Secret wins over a stale legacy one of the same user", "john.doe", []client.Object{exact, legacyOwn}, exact},
+		{"dotted user, only an owned legacy Secret", "john.doe", []client.Object{legacyOwn}, legacyOwn},
+		{"dotted user, legacy Secret of a different user", "john.doe", []client.Object{legacyOther}, nil},
+		{"dotted user, legacy Secret annotated for a different user", "john.doe", []client.Object{annotatedOther}, nil},
+		{"control: the other user still gets their own legacy Secret", "johndoe", []client.Object{legacyOther}, legacyOther},
+		{"dotted user, exact Secret not theirs, owned legacy one", "john.doe", []client.Object{sessionSecret(t, "john.doe-clientconfig", "mallory", nil), legacyOwn}, legacyOwn},
+		{"dotted user, no Secret", "john.doe", nil, nil},
+		{"plain user, unchanged", "alice", []client.Object{plain}, plain},
+		{"control: plain user, no Secret", "alice", nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newApplyEnv(t, tc.objs...)
+			b, why, err := env.external(now).kubeconfigOf(context.Background(), tc.username, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == nil {
+				if b != nil || !strings.Contains(why, notLoggedIn) {
+					t.Fatalf("want a refusal asking to log in again, got a kubeconfig %v and %q", b != nil, why)
+				}
+				return
+			}
+			if why != "" {
+				t.Fatalf("want a kubeconfig, got refusal %q", why)
+			}
+			kc, err := clientcmd.Load(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := kc.AuthInfos["requester"].ClientCertificateData; string(got) != string(pemOf(tc.want.Data[keyClientCert])) {
+				t.Errorf("the kubeconfig carries the certificate of the wrong Secret")
+			}
+		})
 	}
 }
