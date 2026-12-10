@@ -30,7 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/krateo-platformops/plumbing/kubeutil"
+	"github.com/krateo-platformops/plumbing/endpoints"
 	"github.com/krateo-platformops/plumbing/kubeutil/event"
 	"github.com/krateo-platformops/plumbing/kubeutil/eventrecorder"
 	prv1 "github.com/krateo-platformops/provider-runtime/apis/common/v1"
@@ -53,7 +53,6 @@ const maxApplyRequeue = time.Hour
 
 // The secrets authn writes at login, <username>-clientconfig, and their keys.
 const (
-	credentialsSuffix = "-clientconfig"
 	keyClientCert     = "client-certificate-data"
 	keyClientKey      = "client-key-data"
 )
@@ -672,14 +671,26 @@ func (e *applyExternal) mayPatch(ctx context.Context, u v1alpha1.Requester, inc 
 // kubeconfigOf builds a kubeconfig from the client certificate authn issued the user at login.
 // The certificate must outlast the run.
 func (e *applyExternal) kubeconfigOf(ctx context.Context, username string, now time.Time) (kubeconfig []byte, why string, err error) {
-	name := kubeutil.MakeDNS1123Compatible(username) + credentialsSuffix
-	var sec corev1.Secret
-	err = e.reader.Get(ctx, types.NamespacedName{Namespace: e.cfg.CredentialsNamespace, Name: name}, &sec)
-	if apierrors.IsNotFound(err) {
-		return nil, fmt.Sprintf("%s has no Krateo login credentials: log in again", username), nil
+	// authn writes the session Secret under the exact name for usernames that are DNS-1123
+	// subdomains, under the legacy name otherwise. Try them in the order authn's readers do, and
+	// use a Secret only if it is this user's: a legacy name can be shared by two usernames.
+	var sec *corev1.Secret
+	for _, name := range endpoints.SessionSecretNames(username) {
+		var got corev1.Secret
+		err = e.reader.Get(ctx, types.NamespacedName{Namespace: e.cfg.CredentialsNamespace, Name: name}, &got)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, "", fmt.Errorf("cannot get the credentials of %s: %w", username, err)
+		}
+		if endpoints.OwnsSecret(&got, username) {
+			sec = &got
+			break
+		}
 	}
-	if err != nil {
-		return nil, "", fmt.Errorf("cannot get the credentials of %s: %w", username, err)
+	if sec == nil {
+		return nil, fmt.Sprintf("%s has no Krateo login credentials: log in again", username), nil
 	}
 
 	certPEM, keyPEM := pemOf(sec.Data[keyClientCert]), pemOf(sec.Data[keyClientKey])
