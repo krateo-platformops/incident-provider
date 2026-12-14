@@ -12,6 +12,18 @@ timestamp: 2026-11-10T00:00:00Z
 Curated history — notable changes and decisions, newest first. Full release
 notes live in GitHub Releases. Entries record what was true when written.
 
+## 2026-12-14 — status.severity (unreleased)
+
+- New optional `status.severity` on the Incident CRD: `Critical`, `High`, `Medium` or `Low`, no default.
+  alert-provider writes it once when it opens an incident, copied from the Alert's `spec.severity`; the
+  portal reads it for a severity pill. Without the field the API server's structural pruning drops it.
+- Purely additive; no other field changes. The controller carries it through its own status writes: it
+  updates the whole status from an object read with the field in its Go type, so the value round-trips,
+  and a write from a stale read is refused on resourceVersion rather than clearing it.
+- New envtest `TestSeverityValidationEnvtest` (each value accepted; `critical`, `Urgent` and the empty
+  string refused; absent stays absent) and `TestSeverityPreservedEnvtest` (severity set by another writer
+  survives the controller's status writes).
+
 ## 2026-12-02 — provider-runtime v1.28.0: the runtime writes the qualified finalizer name (unreleased)
 
 - provider-runtime moves from v1.27.0 to v1.28.0. The runtime now adds `managedresource.krateo.io/finalizer`

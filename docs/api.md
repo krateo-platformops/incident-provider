@@ -55,6 +55,7 @@ Lifecycle and checks:
 
 | Field | Type | Written by | Meaning |
 |---|---|---|---|
+| `severity` | `Critical` \| `High` \| `Medium` \| `Low`, optional, no default | writer: once, when it opens the incident, copied from the Alert's `spec.severity`; the controller never changes it | how serious the incident is. Absent on an incident whose writer did not set it |
 | `state` | `Analyzing` \| `Open` \| `Verifying` \| `Resolved` \| `Closed` | writer: `Analyzing`, then `Open`; controller: every other transition | see [overview](./overview.md#lifecycle) |
 | `howToFix.precondition` | string (bash) | writer | exit `1` while the incident holds, `0` once it is gone; tests the root-cause object, never the alert's rows |
 | `howToFix.apply` | string (bash) | writer | the fix; a human runs it, or the controller runs it as the user who creates an [IncidentApply](#incidentapply) |

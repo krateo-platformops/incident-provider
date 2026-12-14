@@ -69,6 +69,17 @@ const (
 	AnalysisHuman = "human"
 )
 
+// Severity is how serious the incident is. It is the severity of the Alert that opened it.
+// +kubebuilder:validation:Enum=Critical;High;Medium;Low
+type Severity string
+
+const (
+	SeverityCritical Severity = "Critical"
+	SeverityHigh     Severity = "High"
+	SeverityMedium   Severity = "Medium"
+	SeverityLow      Severity = "Low"
+)
+
 // State is the lifecycle state of an Incident.
 // +kubebuilder:validation:Enum=Analyzing;Open;Verifying;Resolved;Closed
 type State string
@@ -613,6 +624,12 @@ type IncidentStatus struct {
 	// State is the lifecycle state. Writers set Analyzing in the first status write.
 	// +optional
 	State State `json:"state,omitempty"`
+
+	// Severity is the severity of the Alert that opened the incident, copied from its
+	// spec.severity once, when the writer opens the incident. It has no default, and the controller
+	// never changes it.
+	// +optional
+	Severity Severity `json:"severity,omitempty"`
 
 	// HowToFix is the fix the root-cause analysis wrote.
 	// +optional

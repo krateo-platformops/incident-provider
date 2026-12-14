@@ -598,6 +598,17 @@ spec:
                     description: Statement is the root cause.
                     type: string
                 type: object
+              severity:
+                description: |-
+                  Severity is the severity of the Alert that opened the incident, copied from its
+                  spec.severity once, when the writer opens the incident. It has no default, and the controller
+                  never changes it.
+                enum:
+                - Critical
+                - High
+                - Medium
+                - Low
+                type: string
               sources:
                 description: Sources is the evidence the analysis rests on. reasoningTrace
                   steps cite it by 0-based index.
