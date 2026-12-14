@@ -4,6 +4,7 @@ package incident
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func TestSeverityValidationEnvtest(t *testing.T) {
 	ctx, kube, _ := startEnvtest(t)
 
 	for _, ok := range []string{"Critical", "High", "Medium", "Low"} {
-		inc := newEnvIncident(ctx, t, kube, "sev-"+ok, nil)
+		inc := newEnvIncident(ctx, t, kube, "sev-"+strings.ToLower(ok), nil)
 		if err := setSeverity(ctx, t, kube, inc, ok); err != nil {
 			t.Errorf("severity %q refused: %v", ok, err)
 			continue
@@ -40,7 +41,7 @@ func TestSeverityValidationEnvtest(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"critical", "Urgent", ""} {
-		inc := newEnvIncident(ctx, t, kube, "bad-"+bad+"x", nil)
+		inc := newEnvIncident(ctx, t, kube, "bad-"+strings.ToLower(bad)+"x", nil)
 		if err := setSeverity(ctx, t, kube, inc, bad); err == nil {
 			t.Errorf("severity %q accepted, want it refused", bad)
 		}
