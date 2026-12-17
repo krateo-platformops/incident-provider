@@ -59,6 +59,9 @@ type Options struct {
 	// TenantRole is the ClusterRole bound, by RoleBinding, to each tenant namespace's check
 	// service account. Empty: tenant incidents cannot run their checks.
 	TenantRole string
+	// TenantPolicy names the ValidatingAdmissionPolicy and binding that confine the controller's
+	// RoleBinding writes; tenant checks run only while both exist.
+	TenantPolicy string
 	// SweepInterval is how often the identities of tenant namespaces that no longer need one are
 	// deleted.
 	SweepInterval time.Duration
@@ -107,7 +110,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		}
 	}
 
-	identity := NewIdentity(mgr.GetClient(), mgr.GetAPIReader(), pods.Namespace, cfg.Tenancy).WithRole(o.TenantRole)
+	identity := NewIdentity(mgr.GetClient(), mgr.GetAPIReader(), pods.Namespace, cfg.Tenancy).WithRole(o.TenantRole).WithPolicy(o.TenantPolicy)
 	if o.SweepInterval > 0 {
 		if err := SetupSweeper(mgr, NewSweeper(identity, o.SweepInterval, log)); err != nil {
 			return fmt.Errorf("failed to set up the tenant identity sweeper: %w", err)
@@ -358,9 +361,19 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 	before := inc.Status.DeepCopy()
 	changes, consumed := applySpec(inc, now)
 	e.plan = plan{changes: changes, consumeApplied: consumed}
-	e.plan.changes = append(e.plan.changes, syncScriptsRefused(e.cfg.Tenancy, inc, now)...)
+	policyProblem := ""
+	if e.identity != nil && e.cfg.Tenancy.Tenant(inc.Namespace) && hasScripts(inc.Spec.ConfinedHowToFix) {
+		// Live (briefly cached): without the admission policy no tenant identity is made.
+		policyProblem = e.identity.PolicyProblem(ctx, false)
+	}
+	e.plan.changes = append(e.plan.changes, syncScriptsRefused(e.cfg.Tenancy, inc, policyProblem, now)...)
 	e.plan.changes = append(e.plan.changes, observeAlert(inc, e.cfg, e.readAlert(ctx, inc, now), now)...)
-	e.plan.changes = append(e.plan.changes, observeApplyAction(inc, e.readApplyTarget(ctx, inc, now), now)...)
+	if !e.cfg.Tenancy.Tenant(inc.Namespace) {
+		// A tenant incident's applyAction (spec.confinedHowToFix.applyAction) is the portal's alone:
+		// the controller neither watches its target nor re-targets it, and status.howToFix.applyAction
+		// on a tenant incident is refused (refusal).
+		e.plan.changes = append(e.plan.changes, observeApplyAction(inc, e.readApplyTarget(ctx, inc, now), now)...)
+	}
 	e.plan.changes = append(e.plan.changes, observeBudget(inc, now)...)
 
 	sort.Slice(pods, func(i, j int) bool { return pods[i].CreationTimestamp.Before(&pods[j].CreationTimestamp) })
@@ -381,6 +394,13 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 		}
 		cur := currentScript(e.cfg.Tenancy, inc)
 		r, done := resultOf(pod, e.cfg.CheckTimeout, now)
+		if done && !e.identityStable(ctx, inc, pod) {
+			// The identity was swept or recreated while the run was going: a 403 on everything says
+			// nothing about the incident. The run is dropped unrecorded and the check runs again.
+			e.log.Info("dropped a tenant check run: its identity changed during the run", "pod", pod.Name)
+			e.plan.stale = append(e.plan.stale, *pod)
+			continue
+		}
 		switch {
 		case !done && r.script == cur && e.plan.live == nil:
 			e.plan.live = pod
@@ -404,12 +424,12 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 	syncChecksUnknown(inc, now)
 	e.plan.dirty = consumed || !equality.Semantic.DeepEqual(before, &inc.Status)
 	lastRun := e.runs.get(inc.UID)
-	e.plan.due = e.plan.live == nil && checkDue(inc, e.cfg, lastRun, now)
+	e.plan.due = e.plan.live == nil && policyProblem == "" && checkDue(inc, e.cfg, lastRun, now)
 	e.plan.requestReanalysis = staleReanalysisDue(inc)
 	if e.plan.noVerdict != nil && !noVerdictReanalysisDue(inc) {
 		e.plan.noVerdict = nil
 	}
-	e.plan.probe = !e.plan.probing && e.plan.probed == "" && e.plan.noVerdict == nil && probeDue(e.cfg.Tenancy, inc)
+	e.plan.probe = policyProblem == "" && !e.plan.probing && e.plan.probed == "" && e.plan.noVerdict == nil && probeDue(e.cfg.Tenancy, inc)
 	e.plan.from = checkFrom(inc, lastRun)
 	if inc.Status.State == v1alpha1.StateClosed {
 		// Once persisted it leaves this controller's cache (CacheByObject), and the Closed
@@ -428,6 +448,22 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 		return reconciler.ExternalObservation{ResourceExists: true, ResourceUpToDate: false, Diff: e.plan.String()}, nil
 	}
 	return reconciler.ExternalObservation{ResourceExists: true, ResourceUpToDate: true}, nil
+}
+
+// identityStable reports whether a finished check pod of inc ran under the identity that exists now.
+// A platform incident's always did. A tenant pod carries the generation (service account and
+// RoleBinding UIDs) it started under; if either was deleted or recreated since, or the pod carries
+// none, its run is indeterminate.
+func (e *external) identityStable(ctx context.Context, inc *v1alpha1.Incident, pod *corev1.Pod) bool {
+	if e.identity == nil || !e.cfg.Tenancy.Tenant(inc.Namespace) {
+		return true // no identity is managed (Setup always builds one)
+	}
+	want := pod.Annotations[annotationIdentity]
+	if want == "" {
+		return false
+	}
+	got, err := e.identity.Generation(ctx, inc.Namespace)
+	return err == nil && got == want
 }
 
 // Create is never called: Observe always finds the Incident.
@@ -676,10 +712,12 @@ const reasonReanalysisRequested = "ReanalysisRequested"
 // startCheck creates the check pod, then the ConfigMap with its script, owned by the pod. The
 // kubelet waits for the ConfigMap before it starts the container.
 func (e *external) startCheck(ctx context.Context, inc *v1alpha1.Incident, s v1alpha1.Script) error {
-	if err := e.identity.Ensure(ctx, inc.Namespace); err != nil {
+	gen, err := e.identity.Ensure(ctx, inc.Namespace)
+	if err != nil {
 		return err
 	}
 	pod := e.pods.Pod(inc, s, e.plan.from)
+	stampIdentity(pod, gen)
 	if err := e.kube.Create(ctx, pod); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("cannot create check pod: %w", err)

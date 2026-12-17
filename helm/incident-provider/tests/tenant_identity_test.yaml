@@ -184,3 +184,20 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: INCIDENT_PROVIDER_RECORDS_NAMESPACE, value: "my-records"}
+  - it: lets the controller read its admission policy and binding by name, and nothing wider
+    template: templates/rbac.yaml
+    documentSelector: {path: kind, value: ClusterRole}
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [admissionregistration.k8s.io]
+            resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+            resourceNames: [incident-provider-tenant-bindings]
+            verbs: [get]
+  - it: tells the controller which policy it depends on
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_TENANT_POLICY, value: incident-provider-tenant-bindings}

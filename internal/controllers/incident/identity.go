@@ -3,9 +3,11 @@ package incident
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -33,6 +35,92 @@ type Identity struct {
 	// Role is the ClusterRole the RoleBindings name.
 	Role    string
 	tenancy Tenancy
+	// Policy names the ValidatingAdmissionPolicy, and its binding of the same name, that confine
+	// the RoleBindings this controller writes. Without both, live, no tenant identity is made and
+	// no tenant check runs.
+	Policy string
+
+	mu          sync.Mutex
+	policyAt    time.Time
+	policyProbl string
+}
+
+// policyCacheFor is how long a policy check is reused by PolicyProblem(force=false), so one reconcile
+// of many incidents reads it once. Ensure always reads it live.
+const policyCacheFor = 10 * time.Second
+
+// WithPolicy names the admission policy the identity depends on.
+func (i *Identity) WithPolicy(name string) *Identity {
+	i.Policy = name
+	return i
+}
+
+// PolicyProblem reads, live, whether the admission policy and its binding exist and deny (a binding
+// that only audits or warns does not confine anything), and says what is wrong, or "" when nothing
+// is. force skips the short cache. An unreadable policy is a problem too: it fails closed.
+func (i *Identity) PolicyProblem(ctx context.Context, force bool) string {
+	if i == nil {
+		return "no tenant identity is configured"
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !force && !i.policyAt.IsZero() && time.Since(i.policyAt) < policyCacheFor {
+		return i.policyProbl
+	}
+	i.policyProbl = i.readPolicy(ctx)
+	i.policyAt = time.Now()
+	return i.policyProbl
+}
+
+func (i *Identity) readPolicy(ctx context.Context) string {
+	if i.Policy == "" {
+		return "no admission policy is configured for the tenant RoleBindings"
+	}
+	var p admissionregistrationv1.ValidatingAdmissionPolicy
+	if err := i.reader.Get(ctx, types.NamespacedName{Name: i.Policy}, &p); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("the ValidatingAdmissionPolicy %s does not exist", i.Policy)
+		}
+		return fmt.Sprintf("cannot read the ValidatingAdmissionPolicy %s: %v", i.Policy, err)
+	}
+	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	if err := i.reader.Get(ctx, types.NamespacedName{Name: i.Policy}, &b); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s does not exist", i.Policy)
+		}
+		return fmt.Sprintf("cannot read the ValidatingAdmissionPolicyBinding %s: %v", i.Policy, err)
+	}
+	if b.Spec.PolicyName != i.Policy {
+		return fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s binds policy %q, not %s", i.Policy, b.Spec.PolicyName, i.Policy)
+	}
+	if !slices.Contains(b.Spec.ValidationActions, admissionregistrationv1.Deny) {
+		return fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s does not deny (actions %v)", i.Policy, b.Spec.ValidationActions)
+	}
+	return ""
+}
+
+// errPolicy is returned by Ensure when the admission policy is missing: no identity is made.
+type errPolicy string
+
+func (e errPolicy) Error() string { return "tenant identities are not made: " + string(e) }
+
+// Generation names the current incarnation of tenant namespace ns's identity: the UIDs of its service
+// account and RoleBinding, read live. A check pod carries the generation it started under; a pod
+// whose generation is not the current one ran while the identity was swept or recreated, and what it
+// saw (a 403 on everything, typically) says nothing about the incident.
+func (i *Identity) Generation(ctx context.Context, ns string) (string, error) {
+	if i == nil {
+		return "", fmt.Errorf("no tenant identity is configured")
+	}
+	var sa corev1.ServiceAccount
+	if err := i.reader.Get(ctx, types.NamespacedName{Namespace: i.namespace, Name: ServiceAccountName(ns)}, &sa); err != nil {
+		return "", err
+	}
+	var rb rbacv1.RoleBinding
+	if err := i.reader.Get(ctx, types.NamespacedName{Namespace: ns, Name: BindingName}, &rb); err != nil {
+		return "", err
+	}
+	return string(sa.UID) + "/" + string(rb.UID), nil
 }
 
 // NewIdentity returns the Identity of tenants in tenancy. Role is set by the caller (SetRole).
@@ -85,20 +173,23 @@ func (i *Identity) binding(ns string) *rbacv1.RoleBinding {
 // Ensure makes the service account and the RoleBinding of tenant namespace ns exist and be what
 // they should. It returns nil only when both exist: the caller creates no pod before that, and never
 // falls back to another identity. A platform namespace has none and gets nil.
-func (i *Identity) Ensure(ctx context.Context, ns string) error {
+func (i *Identity) Ensure(ctx context.Context, ns string) (string, error) {
 	if i == nil || !i.tenancy.Tenant(ns) {
-		return nil
+		return "", nil
 	}
 	if i.Role == "" {
-		return fmt.Errorf("no tenant check role is configured: tenant incident checks cannot run")
+		return "", fmt.Errorf("no tenant check role is configured: tenant incident checks cannot run")
+	}
+	if p := i.PolicyProblem(ctx, true); p != "" {
+		return "", errPolicy(p)
 	}
 	sa := i.serviceAccount(ns)
 	if err := i.reader.Get(ctx, client.ObjectKeyFromObject(sa), &corev1.ServiceAccount{}); err != nil {
 		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("cannot read service account %s: %w", sa.Name, err)
+			return "", fmt.Errorf("cannot read service account %s: %w", sa.Name, err)
 		}
 		if err := i.kube.Create(ctx, sa); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("cannot create service account %s: %w", sa.Name, err)
+			return "", fmt.Errorf("cannot create service account %s: %w", sa.Name, err)
 		}
 	}
 	want := i.binding(ns)
@@ -107,29 +198,27 @@ func (i *Identity) Ensure(ctx context.Context, ns string) error {
 	switch {
 	case apierrors.IsNotFound(err):
 		if err := i.kube.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("cannot create RoleBinding %s/%s: %w", ns, want.Name, err)
+			return "", fmt.Errorf("cannot create RoleBinding %s/%s: %w", ns, want.Name, err)
 		}
-		return nil
 	case err != nil:
-		return fmt.Errorf("cannot read RoleBinding %s/%s: %w", ns, want.Name, err)
-	}
-	if got.RoleRef != want.RoleRef {
+		return "", fmt.Errorf("cannot read RoleBinding %s/%s: %w", ns, want.Name, err)
+	case got.RoleRef != want.RoleRef:
 		// A roleRef cannot be updated.
 		if err := i.kube.Delete(ctx, got); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("cannot replace RoleBinding %s/%s: %w", ns, want.Name, err)
+			return "", fmt.Errorf("cannot replace RoleBinding %s/%s: %w", ns, want.Name, err)
 		}
 		if err := i.kube.Create(ctx, want); err != nil && !apierrors.IsAlreadyExists(err) {
-			return fmt.Errorf("cannot recreate RoleBinding %s/%s: %w", ns, want.Name, err)
+			return "", fmt.Errorf("cannot recreate RoleBinding %s/%s: %w", ns, want.Name, err)
 		}
-		return nil
-	}
-	if !equality.Semantic.DeepEqual(got.Subjects, want.Subjects) {
+	case !equality.Semantic.DeepEqual(got.Subjects, want.Subjects):
+		// The subjects are what the configuration says now (a changed group prefix, a foreign
+		// subject): put them back.
 		got.Subjects = want.Subjects
 		if err := i.kube.Update(ctx, got); err != nil {
-			return fmt.Errorf("cannot correct RoleBinding %s/%s: %w", ns, want.Name, err)
+			return "", fmt.Errorf("cannot correct RoleBinding %s/%s: %w", ns, want.Name, err)
 		}
 	}
-	return nil
+	return i.Generation(ctx, ns)
 }
 
 // Sweeper deletes the identity of tenant namespaces that no longer need it, once a tick.
@@ -217,6 +306,9 @@ func (s *Sweeper) Sweep(ctx context.Context) error {
 		}
 		if !gone {
 			if live[ns] {
+				if _, err := s.id.Ensure(ctx, ns); err != nil {
+					failed = append(failed, err)
+				}
 				continue
 			}
 			last, ok := s.lastLive[ns]
@@ -224,6 +316,11 @@ func (s *Sweeper) Sweep(ctx context.Context) error {
 				last = sa.CreationTimestamp.Time
 			}
 			if now.Sub(last) < s.id.tenancy.Grace {
+				// Kept: make sure it is what the configuration says (a changed group prefix
+				// rewrites its RoleBinding's subjects).
+				if _, err := s.id.Ensure(ctx, ns); err != nil {
+					failed = append(failed, err)
+				}
 				continue
 			}
 		}

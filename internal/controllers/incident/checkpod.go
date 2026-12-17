@@ -23,6 +23,10 @@ const (
 	ComponentCheck = "incident-check"
 	managedBy      = "incident-provider"
 
+	// annotationIdentity is the generation of the tenant identity (service account and RoleBinding
+	// UIDs) a check pod started under.
+	annotationIdentity = "observability.krateo.io/identity-generation"
+
 	labelIncidentUID = "observability.krateo.io/incident-uid"
 	labelScript      = "observability.krateo.io/check-script"
 
@@ -318,4 +322,11 @@ func resultOf(pod *corev1.Pod, timeout time.Duration, now time.Time) (r result, 
 		}
 	}
 	return r, true
+}
+
+// stampIdentity records on a tenant check pod the identity generation it starts under.
+func stampIdentity(pod *corev1.Pod, generation string) {
+	if generation != "" {
+		pod.Annotations[annotationIdentity] = generation
+	}
 }

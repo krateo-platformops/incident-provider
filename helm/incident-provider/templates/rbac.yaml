@@ -43,6 +43,12 @@ rules:
     resources: ["mutatingadmissionpolicies", "mutatingadmissionpolicybindings"]
     resourceNames: ["incidentapply-requested-by"]
     verbs: ["get"]
+  # The policy that confines the RoleBinding writes above, and its binding, read live before every
+  # tenant identity is made: without both, no tenant check runs.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    resourceNames: [{{ printf "%s-tenant-bindings" (include "incident-provider.name" .) | quote }}]
+    verbs: ["get"]
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]

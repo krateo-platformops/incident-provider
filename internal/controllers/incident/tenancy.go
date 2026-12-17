@@ -73,6 +73,12 @@ func ServiceAccountName(ns string) string {
 	return ServiceAccountPrefix + ns
 }
 
+// hasFix reports whether h carries anything the controller or the portal would act on: a script or
+// an applyAction.
+func hasFix(h *v1alpha1.HowToFix) bool {
+	return hasScripts(h) || h != nil && h.ApplyAction != nil
+}
+
 // hasScripts reports whether h carries any script.
 func hasScripts(h *v1alpha1.HowToFix) bool {
 	return h != nil && (h.Precondition != "" || h.Apply != "" || h.Verify != "" || h.Rollback != "")
@@ -100,16 +106,16 @@ type refused struct {
 // namespace. nil when they are not.
 func refusal(t Tenancy, inc *v1alpha1.Incident) *refused {
 	if t.Tenant(inc.Namespace) {
-		if hasScripts(inc.Status.HowToFix) {
+		if hasFix(inc.Status.HowToFix) {
 			return &refused{v1alpha1.ReasonTenantScriptsNotConfined,
-				"the incident is in tenant namespace " + inc.Namespace + " and carries scripts in status.howToFix: " +
+				"the incident is in tenant namespace " + inc.Namespace + " and carries scripts or an applyAction in status.howToFix: " +
 					"only spec.confinedHowToFix runs there, under an identity that reads this namespace only; no script runs"}
 		}
 		return nil
 	}
-	if hasScripts(inc.Spec.ConfinedHowToFix) {
+	if hasFix(inc.Spec.ConfinedHowToFix) {
 		return &refused{v1alpha1.ReasonPlatformScriptsConfined,
-			"the incident is in platform namespace " + inc.Namespace + " and carries scripts in spec.confinedHowToFix: " +
+			"the incident is in platform namespace " + inc.Namespace + " and carries scripts or an applyAction in spec.confinedHowToFix: " +
 				"no confined identity exists for a platform namespace, and its scripts belong in status.howToFix; no script runs"}
 	}
 	return nil

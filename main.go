@@ -64,6 +64,7 @@ func main() {
 	checkReaderRefresh := flag.Duration("check-reader-refresh", env.Duration(envKey("CHECK_READER_REFRESH"), 5*time.Minute), "How often the check reader role is rewritten from discovery.")
 	platformNamespaces := flag.String("platform-namespaces", env.String(envKey("PLATFORM_NAMESPACES"), ""), "Comma-separated namespaces whose incidents run under the platform check identity; every other namespace is a tenant's and runs only spec.confinedHowToFix, confined. Must hold nothing but alert-provider's own namespace until alert-provider has the same list.")
 	tenantReaderRole := flag.String("tenant-reader-role", env.String(envKey("TENANT_READER_ROLE"), ""), "ClusterRole of the tenant check service accounts: namespaced reads, no Secrets, bound only by RoleBinding; empty = tenant incidents cannot run checks.")
+	tenantPolicy := flag.String("tenant-policy", env.String(envKey("TENANT_POLICY"), ""), "Name of the ValidatingAdmissionPolicy and binding that confine the controller's RoleBinding writes; tenant checks run only while both exist.")
 	tenantGroupPrefix := flag.String("tenant-group-prefix", env.String(envKey("TENANT_GROUP_PREFIX"), ""), "When not empty, the RoleBinding of each tenant namespace also binds the Group <prefix><namespace>.")
 	tenantGrace := flag.Duration("tenant-identity-grace", env.Duration(envKey("TENANT_IDENTITY_GRACE"), 24*time.Hour), "How long a tenant namespace keeps its check service account and RoleBinding after its last live incident with confined scripts.")
 	recordsNamespace := flag.String("records-namespace", env.String(envKey("RECORDS_NAMESPACE"), ""), "Namespace of its own where the output of a tenant IncidentApply's run is kept; empty drops that output.")
@@ -107,6 +108,7 @@ func main() {
 		incident: incident.Options{
 			Controller:    controllerOptions,
 			TenantRole:    *tenantReaderRole,
+			TenantPolicy:  *tenantPolicy,
 			SweepInterval: *checkReaderRefresh,
 			Checks: incident.Config{
 				SettleWindow:   *settleWindow,

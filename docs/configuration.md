@@ -214,10 +214,22 @@ An incident is a tenant's when its own `metadata.namespace` is not in `checks.pl
 - The confinement is the credentials. Whatever a script names, the API server answers 403 for
   anything outside the namespace. A text filter that refuses a script naming another namespace is a
   courtesy and is not relied on.
-- A tenant incident carrying scripts in `status.howToFix` is refused: condition `ScriptsRefused` says
+- A tenant incident carrying scripts or an `applyAction` in `status.howToFix` is refused: condition `ScriptsRefused` says
   why and nothing runs. A platform incident carrying `spec.confinedHowToFix` is refused too, because
   no confined identity exists for a platform namespace. A controller older than this feature finds
   nothing it can run in `spec.confinedHowToFix`, so a rollback fails closed.
+- A tenant incident's `applyAction` is the portal's alone: the controller never runs it, never
+  observes its target and never re-targets it (`ApplyActionStale` is for platform incidents).
+- The controller makes no tenant identity and starts no tenant check unless it reads, live, both the
+  ValidatingAdmissionPolicy `<release>-tenant-bindings` and its binding of the same name, and the
+  binding denies. Without them the incident gets `ScriptsRefused` with reason `AdmissionPolicyMissing`
+  and an Event, and runs nothing until they are back.
+- When `checks.tenant.subjectGroupPrefix` changes, the sweeper (every `SweepInterval`) rewrites the subjects
+  of every existing RoleBinding to the new form (empty removes the group), and replaces one whose
+  roleRef is wrong. Upgrade the chart so the admission policy carries the same prefix.
+- A tenant check pod carries the generation of its identity (the UIDs of its service account and
+  RoleBinding). If the sweeper deleted or recreated them while the pod ran, the run is dropped
+  unrecorded, since its 403s describe the missing identity and not the incident, and the check runs again.
 - The controller creates no pod until the service account and RoleBinding exist, and never falls back
   to the platform identity. It deletes both when the namespace is gone, or has had no live incident
   with confined scripts for `checks.tenant.identityGrace`.

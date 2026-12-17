@@ -2,11 +2,13 @@ package incident
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -23,7 +25,10 @@ import (
 	"github.com/krateo-platformops/incident-provider/apis/incident/v1alpha1"
 )
 
-const tenantA = "tenant-a"
+const (
+	tenantA    = "tenant-a"
+	testPolicy = "incident-provider-tenant-bindings"
+)
 
 var tenantScripts = &v1alpha1.HowToFix{Precondition: "kubectl get cm canary", Apply: "true", Verify: "exit 0"}
 
@@ -101,7 +106,10 @@ func TestTenantIncidentRunsOnlyItsConfinedScripts(t *testing.T) {
 			"", v1alpha1.ReasonTenantScriptsNotConfined},
 		{"tenant, only an applyAction in the legacy field", tenantIncident(tenantA, func(i *v1alpha1.Incident) {
 			i.Status.HowToFix = &v1alpha1.HowToFix{ApplyAction: &v1alpha1.ApplyAction{Verb: "delete", APIVersion: "v1", Resource: "pods", Name: "x"}}
-		}), v1alpha1.ScriptPrecondition, ""},
+		}), "", v1alpha1.ReasonTenantScriptsNotConfined},
+		{"platform, only a confined applyAction", newIncident(v1alpha1.StateOpen, func(i *v1alpha1.Incident) {
+			i.Spec.ConfinedHowToFix = &v1alpha1.HowToFix{ApplyAction: &v1alpha1.ApplyAction{Verb: "delete", APIVersion: "v1", Resource: "pods", Name: "x"}}
+		}), "", v1alpha1.ReasonPlatformScriptsConfined},
 		{"platform, legacy scripts", newIncident(v1alpha1.StateOpen), v1alpha1.ScriptPrecondition, ""},
 		{"platform, confined scripts", newIncident(v1alpha1.StateOpen, func(i *v1alpha1.Incident) {
 			i.Status.HowToFix = nil
@@ -113,7 +121,7 @@ func TestTenantIncidentRunsOnlyItsConfinedScripts(t *testing.T) {
 			if got := currentScript(testTenancy, tc.inc); got != tc.wantScript {
 				t.Errorf("currentScript = %q, want %q", got, tc.wantScript)
 			}
-			changes := syncScriptsRefused(testTenancy, tc.inc, t0)
+			changes := syncScriptsRefused(testTenancy, tc.inc, "", t0)
 			c := tc.inc.GetCondition(v1alpha1.TypeScriptsRefused)
 			if tc.wantRefuse == "" {
 				if c.Status == metav1.ConditionTrue || len(changes) != 0 {
@@ -127,7 +135,7 @@ func TestTenantIncidentRunsOnlyItsConfinedScripts(t *testing.T) {
 			if len(changes) != 1 {
 				t.Errorf("the refusal is announced once, got %d changes", len(changes))
 			}
-			if again := syncScriptsRefused(testTenancy, tc.inc, t0.Add(time.Minute)); len(again) != 0 {
+			if again := syncScriptsRefused(testTenancy, tc.inc, "", t0.Add(time.Minute)); len(again) != 0 {
 				t.Errorf("a refusal already recorded is not announced again: %v", again)
 			}
 			// Moving the scripts to the right field lifts the refusal.
@@ -136,7 +144,7 @@ func TestTenantIncidentRunsOnlyItsConfinedScripts(t *testing.T) {
 			} else {
 				tc.inc.Spec.ConfinedHowToFix = nil
 			}
-			syncScriptsRefused(testTenancy, tc.inc, t0.Add(2*time.Minute))
+			syncScriptsRefused(testTenancy, tc.inc, "", t0.Add(2*time.Minute))
 			if c := tc.inc.GetCondition(v1alpha1.TypeScriptsRefused); c.Status != metav1.ConditionFalse {
 				t.Errorf("want ScriptsRefused False once the scripts are in the right field, got %+v", c)
 			}
@@ -303,13 +311,18 @@ func ten() CheckPods {
 func identityEnv(t *testing.T, tenancy Tenancy, objs ...client.Object) (*Identity, client.Client) {
 	t.Helper()
 	s := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, rbacv1.AddToScheme, v1alpha1.SchemeBuilder.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, rbacv1.AddToScheme, admissionregistrationv1.AddToScheme, v1alpha1.SchemeBuilder.AddToScheme} {
 		if err := add(s); err != nil {
 			t.Fatal(err)
 		}
 	}
+	objs = append(objs,
+		&admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: testPolicy}},
+		&admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: testPolicy},
+			Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: testPolicy,
+				ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}})
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
-	return NewIdentity(c, c, checksNamespace, tenancy).WithRole("incident-provider-check-reader-ns"), c
+	return NewIdentity(c, c, checksNamespace, tenancy).WithRole("incident-provider-check-reader-ns").WithPolicy(testPolicy), c
 }
 
 func nsObj(name string) *corev1.Namespace {
@@ -319,7 +332,7 @@ func nsObj(name string) *corev1.Namespace {
 func TestEnsureMakesTheServiceAccountAndTheBinding(t *testing.T) {
 	ctx := context.Background()
 	id, c := identityEnv(t, testTenancy, nsObj(tenantA))
-	if err := id.Ensure(ctx, tenantA); err != nil {
+	if _, err := id.Ensure(ctx, tenantA); err != nil {
 		t.Fatal(err)
 	}
 	var sa corev1.ServiceAccount
@@ -341,11 +354,11 @@ func TestEnsureMakesTheServiceAccountAndTheBinding(t *testing.T) {
 		t.Errorf("subjects = %+v, want exactly %+v", rb.Subjects, want)
 	}
 	// Idempotent.
-	if err := id.Ensure(ctx, tenantA); err != nil {
+	if _, err := id.Ensure(ctx, tenantA); err != nil {
 		t.Errorf("a second Ensure: %v", err)
 	}
 	// A platform namespace gets nothing.
-	if err := id.Ensure(ctx, "krateo-system"); err != nil {
+	if _, err := id.Ensure(ctx, "krateo-system"); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "krateo-system", Name: "incident-check"}, &rb); !apierrors.IsNotFound(err) {
@@ -358,7 +371,7 @@ func TestEnsureBindsTheNamespaceGroupWhenAPrefixIsSet(t *testing.T) {
 	tn := testTenancy
 	tn.GroupPrefix = "krateo:incident-analysis:"
 	id, c := identityEnv(t, tn, nsObj(tenantA))
-	if err := id.Ensure(ctx, tenantA); err != nil {
+	if _, err := id.Ensure(ctx, tenantA); err != nil {
 		t.Fatal(err)
 	}
 	var rb rbacv1.RoleBinding
@@ -374,7 +387,7 @@ func TestEnsureBindsTheNamespaceGroupWhenAPrefixIsSet(t *testing.T) {
 	if err := c.Update(ctx, &rb); err != nil {
 		t.Fatal(err)
 	}
-	if err := id.Ensure(ctx, tenantA); err != nil {
+	if _, err := id.Ensure(ctx, tenantA); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(ctx, types.NamespacedName{Namespace: tenantA, Name: "incident-check"}, &rb); err != nil {
@@ -392,7 +405,7 @@ func TestEnsureReplacesABindingToAnotherRole(t *testing.T) {
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"},
 		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "incident-check-ns-tenant-a", Namespace: checksNamespace}},
 	})
-	if err := id.Ensure(ctx, tenantA); err != nil {
+	if _, err := id.Ensure(ctx, tenantA); err != nil {
 		t.Fatal(err)
 	}
 	var rb rbacv1.RoleBinding
@@ -407,7 +420,7 @@ func TestEnsureReplacesABindingToAnotherRole(t *testing.T) {
 func TestEnsureWithoutATenantRoleCreatesNothing(t *testing.T) {
 	id, c := identityEnv(t, testTenancy, nsObj(tenantA))
 	id.Role = ""
-	if err := id.Ensure(context.Background(), tenantA); err == nil {
+	if _, err := id.Ensure(context.Background(), tenantA); err == nil {
 		t.Fatal("tenant checks cannot run without a tenant role: want an error, never a fallback")
 	}
 	var sas corev1.ServiceAccountList
@@ -429,7 +442,7 @@ func TestSweepDeletesIdentitiesNobodyNeeds(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-term", DeletionTimestamp: &metav1.Time{Time: now}, Finalizers: []string{"x"}}},
 		liveInc, closedInc)
 	for _, ns := range []string{"tenant-live", "tenant-closed", "tenant-fresh", "tenant-term", "tenant-gone"} {
-		if err := id.Ensure(ctx, ns); err != nil {
+		if _, err := id.Ensure(ctx, ns); err != nil {
 			t.Fatalf("%s: %v", ns, err)
 		}
 	}
@@ -473,7 +486,7 @@ func TestSweepDeletesIdentitiesNobodyNeeds(t *testing.T) {
 		}
 	}
 	// Recreated on demand.
-	if err := id.Ensure(ctx, "tenant-closed"); err != nil {
+	if _, err := id.Ensure(ctx, "tenant-closed"); err != nil {
 		t.Fatal(err)
 	}
 	if sa, rb := has("tenant-closed"); !sa || !rb {
@@ -486,7 +499,7 @@ func TestSweepKeepsAnIdentityWithinTheGracePeriodOfItsLastLiveIncident(t *testin
 	now := t0.Add(100 * time.Hour)
 	inc := tenantIncident(tenantA)
 	id, c := identityEnv(t, testTenancy, nsObj(tenantA), inc)
-	if err := id.Ensure(ctx, tenantA); err != nil {
+	if _, err := id.Ensure(ctx, tenantA); err != nil {
 		t.Fatal(err)
 	}
 	var sa corev1.ServiceAccount
@@ -665,5 +678,184 @@ func TestTenantApplyReadsTheConfinedApplyOnly(t *testing.T) {
 	}
 	if ia.Status.Phase != v1alpha1.ApplyRejected || !strings.Contains(ia.Status.Message, "status.howToFix") {
 		t.Errorf("legacy scripts in a tenant namespace must be rejected, got %+v", ia.Status)
+	}
+}
+
+// A missing or non-denying admission policy or binding means no tenant identity is made.
+func TestEnsureFailsClosedWithoutTheAdmissionPolicy(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		break_ func(client.Client)
+		want   string
+	}{
+		{"no binding", func(c client.Client) {
+			_ = c.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: testPolicy}})
+		}, "ValidatingAdmissionPolicyBinding"},
+		{"no policy", func(c client.Client) {
+			_ = c.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: testPolicy}})
+		}, "ValidatingAdmissionPolicy "},
+		{"a binding that only audits", func(c client.Client) {
+			var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+			_ = c.Get(ctx, types.NamespacedName{Name: testPolicy}, &b)
+			b.Spec.ValidationActions = []admissionregistrationv1.ValidationAction{admissionregistrationv1.Audit}
+			_ = c.Update(ctx, &b)
+		}, "does not deny"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, c := identityEnv(t, testTenancy, nsObj(tenantA))
+			if p := id.PolicyProblem(ctx, true); p != "" {
+				t.Fatalf("baseline: %s", p)
+			}
+			tc.break_(c)
+			if p := id.PolicyProblem(ctx, true); !strings.Contains(p, tc.want) {
+				t.Errorf("problem = %q, want it to mention %q", p, tc.want)
+			}
+			if _, err := id.Ensure(ctx, tenantA); err == nil {
+				t.Fatal("Ensure made an identity without the admission policy")
+			}
+			var sas corev1.ServiceAccountList
+			_ = c.List(ctx, &sas)
+			if len(sas.Items) != 0 {
+				t.Errorf("a service account was made: %v", sas.Items)
+			}
+		})
+	}
+	// The cache is short and never used by Ensure: a policy that comes back is seen at once.
+	id, c := identityEnv(t, testTenancy, nsObj(tenantA))
+	_ = c.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: testPolicy}})
+	if _, err := id.Ensure(ctx, tenantA); err == nil {
+		t.Fatal("want an error")
+	}
+}
+
+// A tenant incident with confined scripts and no admission policy: ScriptsRefused True with reason
+// AdmissionPolicyMissing, an Event-worthy change, and no check is due.
+func TestTenantIncidentWithoutThePolicyRunsNothing(t *testing.T) {
+	ctx := context.Background()
+	id, c := identityEnv(t, testTenancy, nsObj(tenantA))
+	_ = c.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: testPolicy}})
+	inc := tenantIncident(tenantA)
+	k := newKube()
+	e := newExternal(k, t0.Add(10*time.Minute))
+	e.cfg.Tenancy, e.pods.Tenancy, e.identity = testTenancy, testTenancy, id
+	if _, err := e.Observe(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	cond := inc.GetCondition(v1alpha1.TypeScriptsRefused)
+	if cond.Status != metav1.ConditionTrue || cond.Reason != v1alpha1.ReasonAdmissionPolicyMissing || !strings.Contains(cond.Message, "ValidatingAdmissionPolicyBinding") {
+		t.Errorf("condition = %+v", cond)
+	}
+	if e.plan.due || e.plan.probe {
+		t.Errorf("no check or probe may be due: due=%v probe=%v", e.plan.due, e.plan.probe)
+	}
+	if len(e.plan.changes) == 0 {
+		t.Error("the refusal must be announced (an Event)")
+	}
+	// The policy returns: the refusal is lifted and the check is due.
+	if err := c.Create(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: testPolicy},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: testPolicy,
+			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}}); err != nil {
+		t.Fatal(err)
+	}
+	id.PolicyProblem(ctx, true)
+	e2 := newExternal(newKube(), t0.Add(10*time.Minute))
+	e2.cfg.Tenancy, e2.pods.Tenancy, e2.identity = testTenancy, testTenancy, id
+	if _, err := e2.Observe(ctx, inc); err != nil {
+		t.Fatal(err)
+	}
+	if c := inc.GetCondition(v1alpha1.TypeScriptsRefused); c.Status != metav1.ConditionFalse {
+		t.Errorf("want the refusal lifted, got %+v", c)
+	}
+	if !e2.plan.due {
+		t.Error("the check must be due again")
+	}
+}
+
+// The race: a check started under one identity generation and the identity was swept and
+// recreated before its result was read. Its all-403 output is not recorded; the run is dropped
+// and runs again. A result under the current generation is recorded.
+func TestARunAcrossASweptIdentityIsNotRecorded(t *testing.T) {
+	ctx := context.Background()
+	const forbidden = "own-configmap rc=1 forbidden=1"
+	id, c := identityEnv(t, testTenancy, nsObj(tenantA))
+	// The fake client assigns no UIDs: give each created object one, as the API server would.
+	ensure := func() (string, error) {
+		if _, err := id.Ensure(ctx, tenantA); err != nil {
+			return "", err
+		}
+		var sa corev1.ServiceAccount
+		var rb rbacv1.RoleBinding
+		_ = c.Get(ctx, types.NamespacedName{Namespace: checksNamespace, Name: ServiceAccountName(tenantA)}, &sa)
+		_ = c.Get(ctx, types.NamespacedName{Namespace: tenantA, Name: BindingName}, &rb)
+		if sa.UID == "" {
+			sa.UID = types.UID(fmt.Sprintf("sa-%d", time.Now().UnixNano()))
+			_ = c.Update(ctx, &sa)
+		}
+		if rb.UID == "" {
+			rb.UID = types.UID(fmt.Sprintf("rb-%d", time.Now().UnixNano()))
+			_ = c.Update(ctx, &rb)
+		}
+		return id.Generation(ctx, tenantA)
+	}
+	gen1, err := ensure()
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := func(inc *v1alpha1.Incident, gen string) corev1.Pod {
+		p := checkPod(inc, v1alpha1.ScriptPrecondition, t0, exit(42), t0.Add(5*time.Second))
+		p.Annotations[annotationIdentity] = gen
+		p.Status.ContainerStatuses[0].State.Terminated.Message = forbidden
+		return p
+	}
+	observe := func(p corev1.Pod) (*v1alpha1.Incident, *external) {
+		inc := tenantIncident(tenantA)
+		e := newExternal(newKube(p), t0.Add(10*time.Minute))
+		e.cfg.Tenancy, e.pods.Tenancy, e.identity = testTenancy, testTenancy, id
+		if _, err := e.Observe(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		return inc, e
+	}
+
+	// Same generation: recorded.
+	inc, _ := observe(finished(tenantIncident(tenantA), gen1))
+	if lc := inc.Status.LastChecks; lc == nil || lc.Precondition == nil || lc.Precondition.Output != forbidden {
+		t.Fatalf("a run under the current identity must be recorded, got %+v", lc)
+	}
+
+	// The sweeper deletes the identity; the next check recreates it: new UIDs.
+	sw := NewSweeper(id, time.Minute, logging.NewNopLogger())
+	sw.Now = func() time.Time { return t0.Add(1000 * time.Hour) }
+	if err := sw.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := id.Generation(ctx, tenantA); err == nil {
+		t.Fatal("the identity should be swept")
+	}
+	// Pod finished while the identity was gone: not recorded.
+	inc, e := observe(finished(tenantIncident(tenantA), gen1))
+	if lc := inc.Status.LastChecks; lc != nil && lc.Precondition != nil {
+		t.Errorf("a run across a swept identity was recorded: %+v", lc.Precondition)
+	}
+	if len(e.plan.stale) != 1 {
+		t.Errorf("the pod must be deleted so the check runs again, stale=%d", len(e.plan.stale))
+	}
+	// Recreated: a new generation. The old run still is not recorded; a pod without a generation neither.
+	gen2, err := ensure()
+	if err != nil || gen2 == gen1 {
+		t.Fatalf("a recreated identity must have a new generation: %q %q %v", gen1, gen2, err)
+	}
+	inc, _ = observe(finished(tenantIncident(tenantA), gen1))
+	if lc := inc.Status.LastChecks; lc != nil && lc.Precondition != nil {
+		t.Errorf("a run under the old generation was recorded: %+v", lc.Precondition)
+	}
+	inc, _ = observe(finished(tenantIncident(tenantA), ""))
+	if lc := inc.Status.LastChecks; lc != nil && lc.Precondition != nil {
+		t.Errorf("a run with no identity generation was recorded: %+v", lc.Precondition)
+	}
+	inc, _ = observe(finished(tenantIncident(tenantA), gen2))
+	if lc := inc.Status.LastChecks; lc == nil || lc.Precondition == nil {
+		t.Error("a run under the recreated identity must be recorded")
 	}
 }

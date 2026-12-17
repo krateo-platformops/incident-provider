@@ -9,6 +9,9 @@
 #                                              check identity MUST succeed: if it does not, the test cannot
 #                                              tell a leak from a confined run and this script fails
 #   tenant-b incident with legacy scripts      is refused (condition ScriptsRefused), no pod is created
+#   tenant-c incident with a legacy applyAction is refused the same way, and gets no identity
+#   tenant-d incident, admission policy binding deleted: refused (AdmissionPolicyMissing), no identity,
+#                                              no pod; restored: the refusal lifts and the check runs
 set -uo pipefail
 
 PLATFORM_NS=krateo-system
@@ -207,6 +210,70 @@ pods="$(kubectl -n "$CHECKS_NS" get pods -l "observability.krateo.io/incident-ui
 [ -z "$(output_of tenant-b legacy-b)" ] || fail "the refused incident recorded output"
 if kubectl -n "$CHECKS_NS" get serviceaccount incident-check-ns-tenant-b >/dev/null 2>&1; then fail "the refused incident got an identity"; fi
 echo "PASS: ScriptsRefused=True, no pod, no output, no identity for tenant-b"
+
+echo "== a tenant incident whose status.howToFix carries only an applyAction is refused too"
+need kubectl create namespace tenant-c
+need kubectl apply -f - <<YAML
+apiVersion: observability.krateo.io/v1alpha1
+kind: Incident
+metadata:
+  name: apply-c
+  namespace: tenant-c
+  labels: {observability.krateo.io/analysis: human}
+spec:
+  alertRef: {name: alert-c, namespace: tenant-c}
+YAML
+need kubectl -n tenant-c patch incident apply-c --subresource=status --type=merge \
+  -p '{"status":{"state":"Open","howToFix":{"applyAction":{"verb":"delete","apiVersion":"v1","resource":"configmaps","namespace":"tenant-c","name":"canary"}}}}'
+refused_c() { [ "$(kubectl -n tenant-c get incident apply-c -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].status}')" = True ]; }
+until_ok 120 "ScriptsRefused on apply-c" refused_c
+msg_c="$(kubectl -n tenant-c get incident apply-c -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].message}')"
+echo "$msg_c"
+case "$msg_c" in *applyAction*) ;; *) fail "the refusal does not say it is the applyAction: $msg_c";; esac
+reason_c="$(kubectl -n tenant-c get incident apply-c -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].reason}')"
+[ "$reason_c" = TenantScriptsNotConfined ] || fail "reason = $reason_c"
+sleep 15
+if kubectl -n "$CHECKS_NS" get serviceaccount incident-check-ns-tenant-c >/dev/null 2>&1; then fail "the refused applyAction incident got an identity"; fi
+[ -z "$(kubectl -n tenant-c get incident apply-c -o jsonpath='{.status.conditions[?(@.type=="ApplyActionStale")].status}')" ] || fail "the controller observed a tenant's applyAction"
+echo "PASS: a tenant incident's legacy applyAction: ScriptsRefused=True ($reason_c), no identity, not observed"
+
+echo "== without the admission policy binding no tenant identity is made and no tenant check runs"
+policy_binding=incident-provider-tenant-bindings
+kubectl get validatingadmissionpolicybinding "$policy_binding" -o json \
+  | jq 'del(.metadata.uid,.metadata.resourceVersion,.metadata.creationTimestamp,.metadata.generation,.metadata.managedFields)' > /tmp/policy-binding.json \
+  || fail "cannot save the policy binding"
+need kubectl delete validatingadmissionpolicybinding "$policy_binding"
+need kubectl create namespace tenant-d
+need kubectl apply -f - <<YAML
+apiVersion: observability.krateo.io/v1alpha1
+kind: Incident
+metadata:
+  name: confined-d
+  namespace: tenant-d
+  labels: {observability.krateo.io/analysis: human}
+spec:
+  alertRef: {name: alert-d, namespace: tenant-d}
+  confinedHowToFix:
+    precondition: |
+      echo tenant-d-ran
+      exit 42
+YAML
+need kubectl -n tenant-d patch incident confined-d --subresource=status --type=merge -p '{"status":{"state":"Open"}}'
+until_ok 120 "AdmissionPolicyMissing on confined-d" bash -c "[ \"\$(kubectl -n tenant-d get incident confined-d -o jsonpath='{.status.conditions[?(@.type==\"ScriptsRefused\")].reason}')\" = AdmissionPolicyMissing ]"
+kubectl -n tenant-d get incident confined-d -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].message}'; echo
+sleep 20
+uid_d="$(kubectl -n tenant-d get incident confined-d -o jsonpath='{.metadata.uid}')"
+[ -z "$(kubectl -n "$CHECKS_NS" get pods -l "observability.krateo.io/incident-uid=$uid_d" -o name)" ] || fail "a tenant check ran without the admission policy binding"
+if kubectl -n "$CHECKS_NS" get serviceaccount incident-check-ns-tenant-d >/dev/null 2>&1; then fail "a tenant identity was made without the admission policy binding"; fi
+if kubectl -n tenant-d get rolebinding incident-check >/dev/null 2>&1; then fail "a tenant RoleBinding was made without the admission policy binding"; fi
+[ -z "$(output_of tenant-d confined-d)" ] || fail "output recorded without the admission policy binding"
+kubectl get events -n tenant-d --field-selector involvedObject.name=confined-d -o jsonpath='{range .items[*]}{.reason}: {.message}{"\n"}{end}' | grep -q ScriptsRefused || fail "no Event says why"
+echo "PASS: the policy binding is gone: AdmissionPolicyMissing, no pod, no identity, no RoleBinding, an Event"
+need kubectl create -f /tmp/policy-binding.json
+lifted() { [ "$(kubectl -n tenant-d get incident confined-d -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].status}')" = False ]; }
+until_ok 120 "the refusal to lift once the binding is back" lifted
+until_ok 240 "tenant-d's check output once the binding is back" has_output tenant-d confined-d
+echo "PASS: the binding is back: the refusal lifted and tenant-d's check ran"
 
 echo "== deleting tenant-a removes its service account and RoleBinding"
 need kubectl delete namespace tenant-a --wait=false

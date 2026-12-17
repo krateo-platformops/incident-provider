@@ -286,6 +286,10 @@ const (
 	ReasonTenantScriptsNotConfined prv1.ConditionReason = "TenantScriptsNotConfined"
 	ReasonPlatformScriptsConfined  prv1.ConditionReason = "PlatformScriptsConfined"
 	ReasonScriptsAccepted          prv1.ConditionReason = "ScriptsAccepted"
+	// ReasonAdmissionPolicyMissing: the ValidatingAdmissionPolicy (or its binding) that confines the
+	// controller's RoleBindings does not exist or does not deny. Tenant incidents with confined
+	// scripts run nothing until it does.
+	ReasonAdmissionPolicyMissing prv1.ConditionReason = "AdmissionPolicyMissing"
 )
 
 // TypeReanalysisBudgetExhausted is a condition on the controller's reanalysis requests for stale

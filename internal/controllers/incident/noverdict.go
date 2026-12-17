@@ -189,10 +189,12 @@ func (p CheckPods) ProbePod(inc *v1alpha1.Incident) *corev1.Pod {
 
 // startProbe creates the probe pod, then the ConfigMap with inc's verify, owned by the pod.
 func (e *external) startProbe(ctx context.Context, inc *v1alpha1.Incident) error {
-	if err := e.identity.Ensure(ctx, inc.Namespace); err != nil {
+	gen, err := e.identity.Ensure(ctx, inc.Namespace)
+	if err != nil {
 		return err
 	}
 	pod := e.pods.ProbePod(inc)
+	stampIdentity(pod, gen)
 	if err := e.kube.Create(ctx, pod); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("cannot create the probe pod: %w", err)
