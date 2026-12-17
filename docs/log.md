@@ -12,6 +12,19 @@ timestamp: 2026-11-10T00:00:00Z
 Curated history — notable changes and decisions, newest first. Full release
 notes live in GitHub Releases. Entries record what was true when written.
 
+## 2026-12-18 — tenants read their own incidents (unreleased)
+
+- An Alert in a tenant namespace now opens its Incident in that namespace (alert-provider). Nothing
+  in the controller assumed the home namespace: it watches Incidents cluster-wide, the check pods are
+  named from the incident's UID, and retention deletes any namespace's `Closed` or `Resolved`
+  incident past `status.resolution.at` plus the retention. New envtest
+  `TestIncidentsOutsideTheHomeNamespaceEnvtest` pins that for a tenant namespace.
+- `krateo-incident-viewer` carries `rbac.krateo.io/aggregate-to-tenant-reader: "true"`, so it folds
+  into `krateo-role-tenant-reader`; a tenant gets it by a RoleBinding in its own namespace and reads
+  that namespace's incidents and incidentapplies only. The responder is not aggregated. New envtest
+  `TestATenantReadsItsOwnNamespacesIncidentsOnlyEnvtest` (impersonation against a real API server)
+  and a helm-unittest suite for the labels. No new rights for the controller.
+
 ## 2026-12-14 — status.severity (unreleased)
 
 - New optional `status.severity` on the Incident CRD: `Critical`, `High`, `Medium` or `Low`, no default.
