@@ -7,6 +7,7 @@ templates:
   - templates/rbac.yaml
   - templates/checks.yaml
   - templates/deployment.yaml
+  - templates/records.yaml
 release:
   name: incident-provider
   namespace: krateo-system
@@ -141,3 +142,45 @@ tests:
       checks.tenant.extraSubjects: []
     asserts:
       - failedTemplate: {}
+  - it: compares the subject service account name exactly, with no prefix branch
+    template: templates/admission.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    asserts:
+      - matchRegex: {path: 'spec.validations[3].expression', pattern: 'object.subjects\[0\].name == variables.saName'}
+      - notMatchRegex: {path: 'spec.validations[3].expression', pattern: 'startsWith|matches|substring'}
+      - notMatchRegex: {path: 'spec.validations[3].expression', pattern: 'size\(\) <= 63'}
+  - it: keeps ConfigMap rights over a records namespace of its own, never the release namespace
+    template: templates/rbac.yaml
+    documentIndex: 4
+    asserts:
+      - equal: {path: kind, value: Role}
+      - equal: {path: metadata.namespace, value: krateo-incident-records}
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [configmaps]
+            verbs: [get, list, create, update, delete]
+  - it: grants no ConfigMap right in the release namespace
+    template: templates/rbac.yaml
+    documentSelector: {path: kind, value: Role, matchMany: true}
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [configmaps]
+            verbs: [create, update, delete]
+        documentSelector: {path: metadata.namespace, value: krateo-system, matchMany: true}
+  - it: creates the records namespace, and passes it to the controller
+    template: templates/records.yaml
+    asserts:
+      - equal: {path: metadata.name, value: krateo-incident-records}
+  - it: passes the records namespace given
+    template: templates/deployment.yaml
+    set:
+      apply.recordsNamespace: my-records
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_RECORDS_NAMESPACE, value: "my-records"}

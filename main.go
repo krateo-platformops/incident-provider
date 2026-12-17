@@ -66,7 +66,7 @@ func main() {
 	tenantReaderRole := flag.String("tenant-reader-role", env.String(envKey("TENANT_READER_ROLE"), ""), "ClusterRole of the tenant check service accounts: namespaced reads, no Secrets, bound only by RoleBinding; empty = tenant incidents cannot run checks.")
 	tenantGroupPrefix := flag.String("tenant-group-prefix", env.String(envKey("TENANT_GROUP_PREFIX"), ""), "When not empty, the RoleBinding of each tenant namespace also binds the Group <prefix><namespace>.")
 	tenantGrace := flag.Duration("tenant-identity-grace", env.Duration(envKey("TENANT_IDENTITY_GRACE"), 24*time.Hour), "How long a tenant namespace keeps its check service account and RoleBinding after its last live incident with confined scripts.")
-	recordsNamespace := flag.String("records-namespace", env.String(envKey("RECORDS_NAMESPACE"), ""), "Namespace where the output of a tenant IncidentApply's run is kept; empty drops that output.")
+	recordsNamespace := flag.String("records-namespace", env.String(envKey("RECORDS_NAMESPACE"), ""), "Namespace of its own where the output of a tenant IncidentApply's run is kept; empty drops that output.")
 	flag.Parse()
 
 	level := slog.LevelInfo

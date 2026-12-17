@@ -48,7 +48,8 @@ rules:
     verbs: ["create", "patch"]
   # The check pods' read access: the rules of these two roles, the platform one and the tenant one.
   # escalate, because they grant reads the controller does not hold itself. The admission policy
-  # Its rules are the controller's to write (see the residual risk in docs/configuration.md).
+  # The controller writes the rules of these roles from discovery, which is why it needs escalate
+  # (docs/configuration.md says why they are not static, and the residual risk).
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     resourceNames: [{{ include "incident-provider.checkReaderRole" . | quote }}, {{ include "incident-provider.tenantReaderRole" . | quote }}]
@@ -124,25 +125,26 @@ subjects:
     name: {{ include "incident-provider.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 ---
-# The output of a tenant IncidentApply's run is kept here, in the release namespace, which tenants
-# cannot read: one ConfigMap per run, deleted with the IncidentApply.
+# The output of a tenant IncidentApply's run is kept in a namespace of its own that holds nothing
+# else and that tenants cannot read: one ConfigMap per run. The controller's rights over ConfigMaps
+# there, and only there, are these.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: {{ include "incident-provider.name" . }}-records
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ .Values.apply.recordsNamespace }}
   labels:
     {{- include "incident-provider.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["create", "update", "delete"]
+    verbs: ["get", "list", "create", "update", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ include "incident-provider.name" . }}-records
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ .Values.apply.recordsNamespace }}
   labels:
     {{- include "incident-provider.labels" . | nindent 4 }}
 roleRef:

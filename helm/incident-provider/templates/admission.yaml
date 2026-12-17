@@ -3,7 +3,7 @@
 {{- $controller := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "incident-provider.serviceAccountName" .) }}
 {{- $platform := splitList "," (include "incident-provider.platformNamespaces" .) }}
 {{- $prefix := .Values.checks.tenant.subjectGroupPrefix }}
-{{- $saExpr := printf "object.subjects[0].kind == 'ServiceAccount' && has(object.subjects[0].namespace) && object.subjects[0].namespace == %s && (variables.saName.size() <= 63 ? object.subjects[0].name == variables.saName : (object.subjects[0].name.size() <= 63 && object.subjects[0].name.size() > 9 && object.subjects[0].name.matches('^.*-[0-9a-f]{8}$') && variables.saName.startsWith(object.subjects[0].name.substring(0, object.subjects[0].name.size() - 9))))" (.Values.checks.namespace | quote | replace "\"" "'") }}
+{{- $saExpr := printf "object.subjects[0].kind == 'ServiceAccount' && has(object.subjects[0].namespace) && object.subjects[0].namespace == %s && object.subjects[0].name == variables.saName" (.Values.checks.namespace | quote | replace "\"" "'") }}
 {{- $groupExpr := "" }}
 {{- if ne $prefix "" }}
 {{- $groupExpr = printf " && object.subjects[1].kind == 'Group' && object.subjects[1].apiGroup == 'rbac.authorization.k8s.io' && object.subjects[1].name == '%s' + object.metadata.namespace" $prefix }}

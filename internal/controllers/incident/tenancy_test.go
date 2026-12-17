@@ -42,34 +42,33 @@ func tenantIncident(ns string, opts ...incOpt) *v1alpha1.Incident {
 	return inc
 }
 
-func TestServiceAccountName(t *testing.T) {
+func TestServiceAccountNameIsInjective(t *testing.T) {
 	valid := regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	if got := ServiceAccountName("tenant-a"); got != "incident-check-ns-tenant-a" {
-		t.Errorf("a short namespace keeps its name in the service account's: %s", got)
+		t.Errorf("got %s", got)
 	}
-	if got := ServiceAccountName(strings.Repeat("a", 45)); got != "incident-check-ns-"+strings.Repeat("a", 45) || len(got) != 63 {
-		t.Errorf("a namespace that makes exactly 63 is not hashed: %s", got)
+	// The collision an earlier, truncating-and-hashing scheme allowed: a long victim namespace and a
+	// shorter, crafted one made of the victim's first 36 characters, a dash and 8 hex digits shared one
+	// service account. Whatever the crafted name, it must now differ from the victim's.
+	victim := "tenant-with-a-rather-long-name-for-the-victim-team-x"
+	crafted := victim[:36] + "-948f0ebb"
+	if ServiceAccountName(victim) == ServiceAccountName(crafted) {
+		t.Fatalf("the victim %q and the crafted %q share a service account: %s", victim, crafted, ServiceAccountName(victim))
 	}
-	// Two long namespaces that differ only in their last character: the cut name is the same, the hash
-	// is not.
-	long1 := strings.Repeat("n", 62) + "1"
-	long2 := strings.Repeat("n", 62) + "2"
-	a, b := ServiceAccountName(long1), ServiceAccountName(long2)
-	if a == b {
-		t.Errorf("distinct long namespaces got the same service account: %s", a)
+	// A 63-character namespace, the longest there is, keeps its whole name.
+	longest := strings.Repeat("n", 63)
+	sa := ServiceAccountName(longest)
+	if sa != "incident-check-ns-"+longest || len(sa) > 253 || !valid.MatchString(sa) {
+		t.Errorf("the longest namespace gave %q", sa)
 	}
-	for _, n := range []string{a, b, ServiceAccountName(strings.Repeat("x-", 31) + "y"), ServiceAccountName(strings.Repeat("ab-", 20) + "c")} {
-		if len(n) > 63 || !valid.MatchString(n) || !strings.HasPrefix(n, ServiceAccountPrefix) {
-			t.Errorf("%q is not a valid name of at most 63 characters starting with %s", n, ServiceAccountPrefix)
+	// No two of these namespaces share a name.
+	seen := map[string]string{}
+	for _, ns := range []string{"a", "a-", "a-b", "ab", victim, crafted, longest, longest[:62], longest[:62] + "m", "incident-check-ns-a", "check-ns-a"} {
+		n := ServiceAccountName(ns)
+		if other, ok := seen[n]; ok {
+			t.Errorf("%q and %q share %s", ns, other, n)
 		}
-	}
-	if ServiceAccountName(long1) != a {
-		t.Error("the name is not deterministic")
-	}
-	// A cut that lands on a dash must not leave one before the hash.
-	dash := strings.Repeat("d", 35) + "-" + strings.Repeat("e", 27)
-	if n := ServiceAccountName(dash); strings.Contains(n, "--") || !valid.MatchString(n) {
-		t.Errorf("a cut at a dash gave %q", n)
+		seen[n] = ns
 	}
 }
 

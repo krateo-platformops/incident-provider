@@ -1,10 +1,7 @@
 package incident
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
-	"strings"
 	"time"
 
 	prv1 "github.com/krateo-platformops/provider-runtime/apis/common/v1"
@@ -55,10 +52,6 @@ func (t Tenancy) Group(ns string) string {
 const (
 	// ServiceAccountPrefix starts the name of every tenant check service account.
 	ServiceAccountPrefix = "incident-check-ns-"
-	// maxServiceAccountName keeps the name a valid label value as well as a name.
-	maxServiceAccountName = 63
-	hashLen               = 8
-
 	// BindingName is the name of the RoleBinding in each tenant namespace.
 	BindingName = "incident-check"
 
@@ -72,19 +65,12 @@ const (
 )
 
 // ServiceAccountName is the name of the service account whose rights are those of tenant
-// namespace ns. It is "incident-check-ns-<ns>" when that fits in 63 characters; otherwise the start
-// of that name, cut so that, a dash and 8 hex digits of the SHA-256 of the whole namespace name
-// make 63. It is deterministic: the same namespace always gets the same name, and two namespaces
-// that share a long prefix get different ones.
+// namespace ns: "incident-check-ns-" and the whole namespace name (at most 81 characters; a service
+// account name may have 253). It is injective by construction, so no two namespaces can ever share
+// a service account, and no namespace name, however it is crafted, can produce another's. Nothing
+// is truncated or hashed: a shortened name is a name an attacker can aim at.
 func ServiceAccountName(ns string) string {
-	full := ServiceAccountPrefix + ns
-	if len(full) <= maxServiceAccountName {
-		return full
-	}
-	sum := sha256.Sum256([]byte(ns))
-	keep := maxServiceAccountName - 1 - hashLen
-	prefix := strings.TrimRight(full[:keep], "-.")
-	return prefix + "-" + hex.EncodeToString(sum[:])[:hashLen]
+	return ServiceAccountPrefix + ns
 }
 
 // hasScripts reports whether h carries any script.

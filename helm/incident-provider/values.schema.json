@@ -54,7 +54,9 @@
       "properties": {
         "timeoutSeconds": { "type": "integer", "minimum": 1 },
         "ttl": { "type": "string", "pattern": "^[0-9]+(ns|us|ms|s|m|h)$" },
-        "credentialsNamespace": { "type": "string" }
+        "credentialsNamespace": { "type": "string" },
+        "recordsNamespace": { "type": "string", "minLength": 1, "description": "Namespace holding the output of tenant IncidentApply runs. Tenants must not read it." },
+        "createRecordsNamespace": { "type": "boolean" }
       }
     },
     "checks": {

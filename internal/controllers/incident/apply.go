@@ -86,6 +86,10 @@ type ApplyConfig struct {
 	// goes to a ConfigMap in RecordsNamespace.
 	Tenancy Tenancy
 
+	// RecordSweepInterval is how often records whose IncidentApply is gone are deleted. Zero: 10
+	// minutes.
+	RecordSweepInterval time.Duration
+
 	// RecordsNamespace is where the output of a tenant IncidentApply's run is kept: a namespace
 	// tenants cannot read. Empty: that output is dropped.
 	RecordsNamespace string
@@ -186,6 +190,12 @@ func SetupApply(mgr ctrl.Manager, o ApplyOptions) error {
 		reconciler.WithRecorder(rec),
 		reconciler.WithTimeout(o.Controller.Timeout),
 	)
+
+	if o.Applies.RecordsNamespace != "" {
+		if err := SetupRecordSweeper(mgr, o.Applies, log); err != nil {
+			return err
+		}
+	}
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
@@ -445,11 +455,13 @@ func (e *applyExternal) Update(ctx context.Context, mg resource.Managed) error {
 		}
 	}
 	if e.plan.expired {
-		if err := e.kube.Delete(ctx, ia); resource.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("cannot delete expired incidentapply: %w", err)
-		}
+		// The record first: once the object is gone nothing names the record, and only the sweep
+		// would find it.
 		if err := e.deleteRecord(ctx, ia); err != nil {
 			return err
+		}
+		if err := e.kube.Delete(ctx, ia); resource.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("cannot delete expired incidentapply: %w", err)
 		}
 		e.log.Info("deleted after its TTL", "finishedAt", ia.Status.FinishedAt)
 	}
@@ -494,7 +506,7 @@ func (e *applyExternal) writeRecord(ctx context.Context, ia *v1alpha1.IncidentAp
 				annotationApplyName:      ia.Name,
 			},
 		},
-		Data: map[string]string{"output": output},
+		Data: map[string]string{"output": capRecord(output)},
 	}
 	err := e.kube.Create(ctx, cm)
 	if apierrors.IsAlreadyExists(err) {
@@ -504,6 +516,23 @@ func (e *applyExternal) writeRecord(ctx context.Context, ia *v1alpha1.IncidentAp
 		return fmt.Errorf("cannot write the output record of the apply run: %w", err)
 	}
 	return nil
+}
+
+// MaxRecordOutput is the most output, in bytes, one record keeps. The run's output is already
+// the last v1alpha1.MaxApplyOutput bytes of its log; this is a second bound, on what is written to
+// the API, so no output can make a ConfigMap too large to store.
+const MaxRecordOutput = 16 * 1024
+
+// truncatedMarker ends an output that was cut to MaxRecordOutput.
+const truncatedMarker = "\n[output truncated]\n"
+
+// capRecord is output, or its last MaxRecordOutput bytes followed by truncatedMarker.
+func capRecord(output string) string {
+	if len(output) <= MaxRecordOutput {
+		return output
+	}
+	tail := output[len(output)-MaxRecordOutput:]
+	return strings.ToValidUTF8(tail, "") + truncatedMarker
 }
 
 // deleteRecord removes the output record of a tenant IncidentApply, if any.

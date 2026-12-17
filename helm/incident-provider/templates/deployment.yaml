@@ -65,7 +65,7 @@ spec:
             - name: INCIDENT_PROVIDER_TENANT_IDENTITY_GRACE
               value: {{ .Values.checks.tenant.identityGrace | quote }}
             - name: INCIDENT_PROVIDER_RECORDS_NAMESPACE
-              value: {{ .Release.Namespace | quote }}
+              value: {{ .Values.apply.recordsNamespace | quote }}
             - name: INCIDENT_PROVIDER_CHECK_READER_REFRESH
               value: {{ .Values.checks.readerRefresh | quote }}
             - name: INCIDENT_PROVIDER_CHECK_TIMEOUT

@@ -9,3 +9,17 @@
   `checks.tenant.identityGrace`. The chart needs Kubernetes 1.30 (ValidatingAdmissionPolicy).
 - The output of a tenant IncidentApply moves to a ConfigMap in the release namespace (`status.outputRef`).
 - The docs no longer present a text filter on scripts as the confinement.
+
+### Upgrade and rollback
+
+- **Upgrading changes behaviour for existing incidents.** Every incident in a namespace that is not
+  in `checks.platformNamespaces` (by default, every namespace but the release namespace) becomes a
+  tenant incident. It is refused (condition `ScriptsRefused`) and runs nothing until its scripts are in
+  `spec.confinedHowToFix`. Incidents in the release namespace are unchanged.
+- **Rolling back reopens the leak.** An older controller does not read `spec.confinedHowToFix`, and
+  runs scripts in the legacy `status.howToFix` fields of tenant incidents under the platform identity
+  again. It also leaves the per-namespace ServiceAccounts (in the checks namespace) and RoleBindings
+  `incident-check` (in tenant namespaces) behind. Clean them up with
+  `kubectl delete rolebinding,serviceaccount -A -l observability.krateo.io/check-identity=tenant`.
+- New values: `apply.recordsNamespace` (default `krateo-incident-records`) and
+  `apply.createRecordsNamespace`. The chart no longer needs ConfigMap rights in the release namespace.

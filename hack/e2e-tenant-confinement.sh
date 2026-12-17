@@ -160,7 +160,7 @@ rolebinding() {
   cat <<YAML
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: {name: $1, namespace: tenant-b}
+metadata: {name: $1, namespace: ${RB_NS:-tenant-b}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: incident-provider-check-reader-ns}
 subjects:
   - {kind: ServiceAccount, name: $2, namespace: $CHECKS_NS}
@@ -183,6 +183,18 @@ rolebinding incident-check incident-check-ns-tenant-b "${PREFIX}tenant-b" | kube
   || fail "the admission policy refused the controller's own binding for tenant-b"
 need kubectl delete rolebinding incident-check -n tenant-b "${ctl[@]}"
 echo "PASS: the expected binding is admitted, and deleted again"
+# Exact names, however long the namespace: a near miss is refused, the exact name admitted.
+refuse "a near-miss service account name (a prefix of the right one)" incident-check incident-check-ns-tenant "${PREFIX}tenant-b"
+refuse "a near-miss service account name (the right one and a suffix)" incident-check incident-check-ns-tenant-b-x "${PREFIX}tenant-b"
+long=tenant-with-a-rather-long-name-for-the-victim-team-x
+need kubectl create namespace "$long"
+crafted="${long:0:36}-948f0ebb"
+need kubectl create namespace "$crafted"
+RB_NS=$crafted refuse "the long namespace's service account in another namespace's binding" incident-check "incident-check-ns-$long" "${PREFIX}$crafted"
+RB_NS=$long rolebinding incident-check "incident-check-ns-$long" "${PREFIX}$long" | kubectl create -f - "${ctl[@]}" \
+  || fail "the admission policy refused the exact service account of a long namespace"
+need kubectl delete rolebinding incident-check -n "$long" "${ctl[@]}"
+echo "PASS: a long namespace's exact service account name is admitted; a crafted namespace cannot take it"
 
 echo "== a tenant incident with legacy scripts is refused and runs nothing"
 refused() { [ "$(kubectl -n tenant-b get incident legacy-b -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].status}')" = True ]; }

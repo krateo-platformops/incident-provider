@@ -65,6 +65,12 @@ apply:
   # Namespace of the <username>-clientconfig Secrets authn writes at login. Empty means the release
   # namespace. The controller reads Secrets there.
   credentialsNamespace: ""
+  # Where the output of a tenant IncidentApply's run is kept, one ConfigMap per run, deleted with the
+  # object (and swept if the object is gone). A namespace of its own, which tenants cannot read; the
+  # controller's rights over ConfigMaps are limited to it. A tenant sees the exit code and the
+  # state of its apply and no output, by design.
+  recordsNamespace: krateo-incident-records
+  createRecordsNamespace: true
 
 # The check pods: they run the precondition and verify scripts, and the apply script of an
 # IncidentApply.
