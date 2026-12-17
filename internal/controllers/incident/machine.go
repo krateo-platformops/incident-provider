@@ -46,6 +46,9 @@ type Config struct {
 	// before the controller deletes it. Zero keeps them for ever. An incident with no
 	// resolution.at is never deleted: when it ended is unknown.
 	Retention time.Duration
+
+	// Tenancy says which incidents are tenants' and so run only spec.confinedHowToFix, confined.
+	Tenancy Tenancy
 }
 
 // expired reports that inc is Closed or Resolved and its retention has passed.
@@ -107,13 +110,9 @@ type change struct {
 }
 
 // currentScript is the script the incident runs in its current state, or "" when it runs none.
-func currentScript(inc *v1alpha1.Incident) v1alpha1.Script {
-	h := inc.Status.HowToFix
-	if h == nil {
-		return ""
-	}
+func currentScript(t Tenancy, inc *v1alpha1.Incident) v1alpha1.Script {
 	s := scriptOf(inc.Status.State)
-	if s == "" || scriptBody(inc, s) == "" || stopped(inc, s) {
+	if s == "" || scriptBody(t, inc, s) == "" || stopped(inc, s) {
 		return ""
 	}
 	return s
@@ -168,9 +167,10 @@ func syncChecksUnknown(inc *v1alpha1.Incident, now time.Time) {
 	})
 }
 
-// scriptBody is the bash source of a script.
-func scriptBody(inc *v1alpha1.Incident, s v1alpha1.Script) string {
-	h := inc.Status.HowToFix
+// scriptBody is the bash source of a script: from spec.confinedHowToFix for a tenant incident,
+// status.howToFix for a platform one, and none for an incident whose scripts are refused.
+func scriptBody(t Tenancy, inc *v1alpha1.Incident, s v1alpha1.Script) string {
+	h := t.howToFixOf(inc)
 	if h == nil {
 		return ""
 	}
@@ -181,6 +181,33 @@ func scriptBody(inc *v1alpha1.Incident, s v1alpha1.Script) string {
 		return h.Verify
 	}
 	return ""
+}
+
+// syncScriptsRefused sets ScriptsRefused True while inc's scripts are refused: they are in the wrong
+// field for the namespace (see refusal), or the admission policy that confines tenant RoleBindings
+// is missing (policyProblem says what is wrong; tenant incidents with confined scripts only). It
+// sets it False once neither holds. An incident that was never refused gets no condition.
+func syncScriptsRefused(t Tenancy, inc *v1alpha1.Incident, policyProblem string, now time.Time) []change {
+	r := refusal(t, inc)
+	if r == nil && policyProblem != "" {
+		r = &refused{v1alpha1.ReasonAdmissionPolicyMissing,
+			"tenant checks do not run: " + policyProblem + "; the controller makes no tenant identity and starts no tenant check until it is back"}
+	}
+	cur := inc.GetCondition(v1alpha1.TypeScriptsRefused)
+	switch {
+	case r != nil:
+		if cur.Status == metav1.ConditionTrue && cur.Reason == r.reason && cur.Message == r.message {
+			return nil
+		}
+		inc.SetConditions(prv1.Condition{Type: v1alpha1.TypeScriptsRefused, Status: metav1.ConditionTrue,
+			Reason: r.reason, Message: r.message, LastTransitionTime: metav1.NewTime(now).Rfc3339Copy()})
+		return []change{{reason: "ScriptsRefused", message: r.message, kv: []any{"namespace", inc.Namespace}}}
+	case cur.Status == metav1.ConditionTrue:
+		inc.SetConditions(prv1.Condition{Type: v1alpha1.TypeScriptsRefused, Status: metav1.ConditionFalse,
+			Reason: v1alpha1.ReasonScriptsAccepted, Message: "the scripts are in the field this namespace runs",
+			LastTransitionTime: metav1.NewTime(now).Rfc3339Copy()})
+	}
+	return nil
 }
 
 // reproduced reports whether the first precondition run has a verdict, 0 or 1.
@@ -273,7 +300,7 @@ func nextCheckAt(inc *v1alpha1.Incident, lastRun time.Time, poll time.Duration) 
 
 // checkDue reports whether the current script should start at now.
 func checkDue(inc *v1alpha1.Incident, cfg Config, lastRun, now time.Time) bool {
-	return currentScript(inc) != "" && !now.Before(nextCheckAt(inc, lastRun, cfg.PollInterval))
+	return currentScript(cfg.Tenancy, inc) != "" && !now.Before(nextCheckAt(inc, lastRun, cfg.PollInterval))
 }
 
 // enterVerifying starts the settle window at at. The verify result of an earlier window is

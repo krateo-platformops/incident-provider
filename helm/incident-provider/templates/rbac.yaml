@@ -1,5 +1,6 @@
 # The controller's own rights: Incidents and IncidentApplies cluster-wide, pods, ConfigMaps and
-# apply kubeconfig Secrets in the checks namespace only, the check pods' read role, and reading the
+# apply kubeconfig Secrets in the checks namespace only, the check pods' read roles (and the
+# RoleBindings that give the tenant one to each tenant namespace's check service account), and reading the
 # login credentials authn writes, with which it runs each apply script as the user who asked.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -42,15 +43,38 @@ rules:
     resources: ["mutatingadmissionpolicies", "mutatingadmissionpolicybindings"]
     resourceNames: ["incidentapply-requested-by"]
     verbs: ["get"]
+  # The policy that confines the RoleBinding writes above, and its binding, read live before every
+  # tenant identity is made: without both, no tenant check runs.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    resourceNames: [{{ printf "%s-tenant-bindings" (include "incident-provider.name" .) | quote }}]
+    verbs: ["get"]
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]
-  # The check pods' read access: the rules of this one role. escalate, because they grant reads
-  # the controller does not hold itself.
+  # The check pods' read access: the rules of these two roles, the platform one and the tenant one.
+  # escalate, because they grant reads the controller does not hold itself. The admission policy
+  # The controller writes the rules of these roles from discovery, which is why it needs escalate
+  # (docs/configuration.md says why they are not static, and the residual risk).
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
-    resourceNames: [{{ printf "%s-check-reader" (include "incident-provider.name" .) | quote }}]
+    resourceNames: [{{ include "incident-provider.checkReaderRole" . | quote }}, {{ include "incident-provider.tenantReaderRole" . | quote }}]
     verbs: ["get", "update", "escalate"]
+  # Binding the tenant check role in a tenant namespace: bind on this one role, and nothing else
+  # (no escalate on the binding path: it cannot bind a role it may not read, or any other role).
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: [{{ include "incident-provider.tenantReaderRole" . | quote }}]
+    verbs: ["bind"]
+  # The RoleBinding "incident-check" of each tenant namespace. RBAC cannot restrict a write by name:
+  # the admission policy {{ include "incident-provider.name" . }}-tenant-bindings does (name, roleRef, subjects).
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  # Whether a tenant namespace still exists, to delete the identity of one that is gone.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -78,6 +102,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "configmaps"]
     verbs: ["get", "list", "watch", "create", "delete"]
+  # The service account of each tenant namespace's checks, in this namespace only. No token is ever
+  # requested from it: serviceaccounts/token is granted to nobody.
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "create", "delete"]
   # An apply run's output, and the kubeconfig Secret it runs with (owned by its pod).
   - apiGroups: [""]
     resources: ["pods/log"]
@@ -97,6 +126,37 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ include "incident-provider.name" . }}-checks
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "incident-provider.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# The output of a tenant IncidentApply's run is kept in a namespace of its own that holds nothing
+# else and that tenants cannot read: one ConfigMap per run. The controller's rights over ConfigMaps
+# there, and only there, are these.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "incident-provider.name" . }}-records
+  namespace: {{ .Values.apply.recordsNamespace }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "create", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "incident-provider.name" . }}-records
+  namespace: {{ .Values.apply.recordsNamespace }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "incident-provider.name" . }}-records
 subjects:
   - kind: ServiceAccount
     name: {{ include "incident-provider.serviceAccountName" . }}

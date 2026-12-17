@@ -85,12 +85,12 @@ func TestTheProcessManagerStartsEnvtest(t *testing.T) {
 	const retention = 10 * time.Second
 	o := option.ControllerOptions{Timeout: 30 * time.Second, Options: controller.Options{Logger: logging.NewSlogLogger(*slog.New(recorder{mu: &mu, recs: &recs})),
 		MaxConcurrentReconciles: 1, PollInterval: time.Second, GlobalRateLimiter: ratelimiter.NewGlobal(100)}}
-	pods := incident.CheckPods{Namespace: checks, Template: corev1.PodSpec{}, Timeout: time.Minute}
+	pods := incident.CheckPods{Namespace: checks, Template: corev1.PodSpec{}, Timeout: time.Minute, Tenancy: incident.Tenancy{Platform: []string{"default", "demo", "krateo-system"}, Grace: time.Hour}}
 	mgr, err := newManager(cfg, runOptions{syncPeriod: time.Hour, metricsAddr: "0", probeAddr: "0", checksNamespace: checks,
 		incident: incident.Options{Controller: o, Pods: pods, Checks: incident.Config{SettleWindow: time.Minute,
-			CheckTimeout: time.Minute, AlertGoneGrace: time.Second, Retention: retention}},
+			CheckTimeout: time.Minute, AlertGoneGrace: time.Second, Retention: retention, Tenancy: incident.Tenancy{Platform: []string{"default", "demo", "krateo-system"}, Grace: time.Hour}}},
 		apply: incident.ApplyOptions{Controller: o, Pods: pods, Applies: incident.ApplyConfig{Timeout: time.Minute,
-			TTL: time.Hour, CredentialsNamespace: checks}}})
+			TTL: time.Hour, CredentialsNamespace: checks, Tenancy: incident.Tenancy{Platform: []string{"default", "demo", "krateo-system"}, Grace: time.Hour}}}})
 	if err != nil {
 		t.Fatalf("the process' manager cannot be created: %v", err)
 	}

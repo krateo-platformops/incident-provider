@@ -96,6 +96,13 @@ type IncidentApplyStatus struct {
 	// +optional
 	Output string `json:"output,omitempty"`
 
+	// OutputRef names the ConfigMap, in the controller's own namespace, that holds the run's output
+	// when the IncidentApply is in a tenant namespace. Such an object keeps the exit code and the
+	// state here and no output: a platform administrator's run may print what a tenant must not
+	// read. The ConfigMap is deleted with the IncidentApply.
+	// +optional
+	OutputRef string `json:"outputRef,omitempty"`
+
 	// StartedAt is when the apply pod was created.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`

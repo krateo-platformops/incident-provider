@@ -274,6 +274,24 @@ const (
 	ReasonRetargeted prv1.ConditionReason = "Retargeted"
 )
 
+// TypeScriptsRefused is True while the controller refuses to run an incident's scripts because
+// they are in the wrong field for its namespace: a tenant incident with scripts in
+// status.howToFix, or a platform incident with scripts in spec.confinedHowToFix. The message says
+// which. No script of the incident runs, no pod is created. False once the scripts are in the
+// right field or gone; absent on an incident that never had the problem.
+const TypeScriptsRefused prv1.ConditionType = "ScriptsRefused"
+
+// Reasons of ScriptsRefused.
+const (
+	ReasonTenantScriptsNotConfined prv1.ConditionReason = "TenantScriptsNotConfined"
+	ReasonPlatformScriptsConfined  prv1.ConditionReason = "PlatformScriptsConfined"
+	ReasonScriptsAccepted          prv1.ConditionReason = "ScriptsAccepted"
+	// ReasonAdmissionPolicyMissing: the ValidatingAdmissionPolicy (or its binding) that confines the
+	// controller's RoleBindings does not exist or does not deny. Tenant incidents with confined
+	// scripts run nothing until it does.
+	ReasonAdmissionPolicyMissing prv1.ConditionReason = "AdmissionPolicyMissing"
+)
+
 // TypeReanalysisBudgetExhausted is a condition on the controller's reanalysis requests for stale
 // applyActions. True: ApplyActionStale is True, this episode has no request, and the controller has
 // already requested StaleReanalysisBudget for the incident, so it requests none: a person must
@@ -337,6 +355,16 @@ type IncidentSpec struct {
 	// and a re-target is not provably safe, at most StaleReanalysisBudget times per incident.
 	// +optional
 	Reanalysis *ReanalysisRequest `json:"reanalysis,omitempty"`
+
+	// ConfinedHowToFix is the fix of an incident in a tenant namespace (one not in the chart's
+	// checks.platformNamespaces), in the same shape as status.howToFix. The controller runs its
+	// precondition and verify under a service account that can read only the incident's own
+	// namespace, and its apply for a human with the human's own credentials. The writer puts a
+	// tenant incident's scripts here and nowhere else: a tenant incident whose status.howToFix
+	// carries a script is refused (condition ScriptsRefused) and runs nothing. An incident in a
+	// platform namespace that carries scripts here is refused too: nothing confines them there.
+	// +optional
+	ConfinedHowToFix *HowToFix `json:"confinedHowToFix,omitempty"`
 }
 
 // ReanalysisCause is who, or what, asked for a reanalysis.

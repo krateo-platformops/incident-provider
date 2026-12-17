@@ -78,7 +78,8 @@ func TestControllerBeforeCRDEnvtest(t *testing.T) {
 					GlobalRateLimiter: ratelimiter.NewGlobal(100)},
 				Timeout: 30 * time.Second,
 			},
-			Pods: CheckPods{Namespace: checksNamespace, Template: template, Timeout: time.Minute},
+			Pods:   CheckPods{Namespace: checksNamespace, Template: template, Timeout: time.Minute, Tenancy: testTenancy},
+			Checks: Config{Tenancy: testTenancy},
 		}
 		if err := Setup(mgr, opts); err != nil {
 			return err

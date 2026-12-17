@@ -164,9 +164,9 @@ func isProbe(pod *corev1.Pod) bool {
 // probeDue reports whether inc's verify should run once now: the incident is Open, the writer would
 // answer a request for it, it has a verify that has not run in this analysis, and this analysis has
 // not been probed.
-func probeDue(inc *v1alpha1.Incident) bool {
+func probeDue(t Tenancy, inc *v1alpha1.Incident) bool {
 	return inc.Status.State == v1alpha1.StateOpen && writerAnswers(inc) &&
-		scriptBody(inc, v1alpha1.ScriptVerify) != "" && firstRun(inc, v1alpha1.ScriptVerify) &&
+		scriptBody(t, inc, v1alpha1.ScriptVerify) != "" && firstRun(inc, v1alpha1.ScriptVerify) &&
 		inc.Annotations[v1alpha1.AnnotationVerifyProbed] != analysisID(inc)
 }
 
@@ -183,12 +183,18 @@ func (p CheckPods) ProbePod(inc *v1alpha1.Incident) *corev1.Pod {
 	m.Annotations[annotationProbeAnalysis] = analysisID(inc)
 	pod := p.sandbox(m, p.Timeout)
 	pod.Spec.AutomountServiceAccountToken = ptr.To(true)
+	p.identify(inc, pod)
 	return pod
 }
 
 // startProbe creates the probe pod, then the ConfigMap with inc's verify, owned by the pod.
 func (e *external) startProbe(ctx context.Context, inc *v1alpha1.Incident) error {
+	gen, err := e.identity.Ensure(ctx, inc.Namespace)
+	if err != nil {
+		return err
+	}
 	pod := e.pods.ProbePod(inc)
+	stampIdentity(pod, gen)
 	if err := e.kube.Create(ctx, pod); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return fmt.Errorf("cannot create the probe pod: %w", err)
@@ -240,6 +246,11 @@ func (e *external) markProbed(ctx context.Context, inc *v1alpha1.Incident, analy
 // when it ran the current analysis' verify the analysis is recorded as probed and an exit other
 // than 0 or 1 is a first-run no-verdict. A probe of an earlier analysis is deleted unread.
 func (e *external) observeProbe(inc *v1alpha1.Incident, pod *corev1.Pod, now time.Time) {
+	if !e.pods.confinedRun(inc, pod) {
+		// Not made under the confined identity: nothing of its output may reach a tenant incident.
+		e.plan.stale = append(e.plan.stale, *pod)
+		return
+	}
 	r, done := resultOf(pod, e.cfg.CheckTimeout, now)
 	if !done && pod.Annotations[annotationProbeAnalysis] == analysisID(inc) {
 		e.plan.probing = true

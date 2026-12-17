@@ -54,7 +54,9 @@
       "properties": {
         "timeoutSeconds": { "type": "integer", "minimum": 1 },
         "ttl": { "type": "string", "pattern": "^[0-9]+(ns|us|ms|s|m|h)$" },
-        "credentialsNamespace": { "type": "string" }
+        "credentialsNamespace": { "type": "string" },
+        "recordsNamespace": { "type": "string", "minLength": 1, "description": "Namespace holding the output of tenant IncidentApply runs. Tenants must not read it." },
+        "createRecordsNamespace": { "type": "boolean" }
       }
     },
     "checks": {
@@ -63,6 +65,27 @@
       "properties": {
         "namespace": { "type": "string", "minLength": 1 },
         "createNamespace": { "type": "boolean" },
+        "platformNamespaces": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },
+          "description": "Namespaces whose incidents run under the platform check identity. Empty: the release namespace. Must hold nothing but alert-provider's home namespace until alert-provider has the same list."
+        },
+        "tenant": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "subjectGroupPrefix": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9:._/@-]*$",
+              "description": "When not empty, each tenant namespace's RoleBinding also binds the Group <prefix><namespace>."
+            },
+            "identityGrace": {
+              "type": "string",
+              "pattern": "^[0-9]+(ns|us|ms|s|m|h)$",
+              "description": "How long a tenant namespace keeps its check service account and RoleBinding after its last live incident with confined scripts."
+            }
+          }
+        },
         "timeoutSeconds": { "type": "integer", "minimum": 1 },
         "serviceAccount": { "type": "string", "minLength": 1 },
         "clusterRoles": {

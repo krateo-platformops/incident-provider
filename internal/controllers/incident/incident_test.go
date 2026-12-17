@@ -39,7 +39,7 @@ var template = corev1.PodSpec{
 	Containers:         []corev1.Container{{Name: "check", Image: "ghcr.io/krateo-platformops/incident-provider-check:0.1.0"}},
 }
 
-var pods = CheckPods{Namespace: checksNamespace, Template: template, Timeout: time.Minute}
+var pods = CheckPods{Namespace: checksNamespace, Template: template, Timeout: time.Minute, Tenancy: testTenancy}
 
 // kube is a provider-runtime MockClient over an in-memory set of check pods and ConfigMaps. It
 // records every write in order.
@@ -566,7 +566,7 @@ func TestDelete(t *testing.T) {
 }
 
 func TestPodEnforcesTheSandbox(t *testing.T) {
-	loose := CheckPods{Namespace: checksNamespace, Timeout: time.Minute, Template: corev1.PodSpec{
+	loose := CheckPods{Namespace: checksNamespace, Timeout: time.Minute, Tenancy: testTenancy, Template: corev1.PodSpec{
 		ServiceAccountName: "incident-check",
 		HostNetwork:        true,
 		DNSPolicy:          corev1.DNSClusterFirst,
@@ -710,12 +710,12 @@ func TestPollIntervalHook(t *testing.T) {
 		runs := newLastRuns()
 		inc := newIncident(v1alpha1.StateOpen)
 		runs.seen(inc.UID, time.Now().Add(-d))
-		return runs.pollIntervalHook(inc, time.Minute)
+		return runs.pollIntervalHook(cfg.Tenancy, inc, time.Minute)
 	}
-	if got := newLastRuns().pollIntervalHook(newIncident(v1alpha1.StateAnalyzing), time.Minute); got != time.Minute {
+	if got := newLastRuns().pollIntervalHook(cfg.Tenancy, newIncident(v1alpha1.StateAnalyzing), time.Minute); got != time.Minute {
 		t.Errorf("no script: %v, want the poll interval", got)
 	}
-	if got := newLastRuns().pollIntervalHook(newIncident(v1alpha1.StateOpen), time.Minute); got != time.Minute {
+	if got := newLastRuns().pollIntervalHook(cfg.Tenancy, newIncident(v1alpha1.StateOpen), time.Minute); got != time.Minute {
 		t.Errorf("no run known: %v, want the poll interval", got)
 	}
 	if got := ranAgo(time.Hour); got != time.Minute {

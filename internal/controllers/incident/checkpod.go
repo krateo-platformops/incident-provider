@@ -23,6 +23,10 @@ const (
 	ComponentCheck = "incident-check"
 	managedBy      = "incident-provider"
 
+	// annotationIdentity is the generation of the tenant identity (service account and RoleBinding
+	// UIDs) a check pod started under.
+	annotationIdentity = "observability.krateo.io/identity-generation"
+
 	labelIncidentUID = "observability.krateo.io/incident-uid"
 	labelScript      = "observability.krateo.io/check-script"
 
@@ -58,6 +62,9 @@ type CheckPods struct {
 	Template corev1.PodSpec
 	// Timeout is the pod's activeDeadlineSeconds.
 	Timeout time.Duration
+	// Tenancy says which incidents run confined. Setup copies Options.Checks.Tenancy here, so the
+	// two never differ.
+	Tenancy Tenancy
 }
 
 // LoadPodTemplate reads the check pod template: a pod spec with one container and a service
@@ -125,7 +132,32 @@ func (p CheckPods) meta(inc *v1alpha1.Incident, name string, s v1alpha1.Script) 
 func (p CheckPods) Pod(inc *v1alpha1.Incident, s v1alpha1.Script, from time.Time) *corev1.Pod {
 	pod := p.sandbox(p.meta(inc, checkName(inc, s, from), s), p.Timeout)
 	pod.Spec.AutomountServiceAccountToken = ptr.To(true)
+	p.identify(inc, pod)
 	return pod
+}
+
+// identify gives the pod of a tenant incident the service account of its namespace, whatever the
+// template says. It is the only place a check pod's identity is chosen: a platform incident keeps
+// the template's, a tenant incident never has it.
+func (p CheckPods) identify(inc *v1alpha1.Incident, pod *corev1.Pod) {
+	if !p.Tenancy.Tenant(inc.Namespace) {
+		return
+	}
+	pod.Spec.ServiceAccountName = ServiceAccountName(inc.Namespace)
+	pod.Spec.DeprecatedServiceAccount = ""
+	pod.Labels[labelIdentity] = identityTenant
+}
+
+// confinedRun reports whether a run of inc's check, read from pod, may give text to inc. A platform
+// incident's runs all may. A tenant incident's may only if the pod ran under the service account of
+// the incident's own namespace: the output of any other identity (the template's, another
+// namespace's) is never recorded, quoted in a condition or an Event, or put in a reanalysis
+// feedback. This is invariant 2, enforced where results are read.
+func (p CheckPods) confinedRun(inc *v1alpha1.Incident, pod *corev1.Pod) bool {
+	if !p.Tenancy.Tenant(inc.Namespace) {
+		return true
+	}
+	return pod.Spec.ServiceAccountName == ServiceAccountName(inc.Namespace)
 }
 
 // sandbox is a pod that runs the script in the ConfigMap named after it. The template supplies
@@ -185,7 +217,7 @@ func (p CheckPods) sandbox(m metav1.ObjectMeta, timeout time.Duration) *corev1.P
 func (p CheckPods) ConfigMap(inc *v1alpha1.Incident, pod *corev1.Pod, s v1alpha1.Script) *corev1.ConfigMap {
 	m := p.meta(inc, pod.Name, s)
 	m.OwnerReferences = ownedBy(pod)
-	return &corev1.ConfigMap{ObjectMeta: m, Data: map[string]string{scriptKey: scriptBody(inc, s)}}
+	return &corev1.ConfigMap{ObjectMeta: m, Data: map[string]string{scriptKey: scriptBody(p.Tenancy, inc, s)}}
 }
 
 // applyName names the pod, kubeconfig Secret and ConfigMap of an IncidentApply's run. One run per
@@ -290,4 +322,11 @@ func resultOf(pod *corev1.Pod, timeout time.Duration, now time.Time) (r result, 
 		}
 	}
 	return r, true
+}
+
+// stampIdentity records on a tenant check pod the identity generation it starts under.
+func stampIdentity(pod *corev1.Pod, generation string) {
+	if generation != "" {
+		pod.Annotations[annotationIdentity] = generation
+	}
 }

@@ -1,0 +1,203 @@
+# Tenant incidents' checks run under one service account per tenant namespace, bound by a
+# RoleBinding to a namespaced read role. The controller may write only that binding, and only
+# with the subjects of its own namespace.
+suite: tenant check identity
+templates:
+  - templates/admission.yaml
+  - templates/rbac.yaml
+  - templates/checks.yaml
+  - templates/deployment.yaml
+  - templates/records.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+tests:
+  - it: refuses to render on a cluster below 1.30
+    template: templates/admission.yaml
+    capabilities:
+      majorVersion: 1
+      minorVersion: 29
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs ValidatingAdmissionPolicy \\(Kubernetes 1.30 or later\\)"
+  - it: renders on 1.30
+    template: templates/admission.yaml
+    capabilities:
+      majorVersion: 1
+      minorVersion: 30
+    asserts:
+      - hasDocuments: {count: 2}
+  - it: confines the controller's RoleBinding writes to its own identity, the binding name and the tenant role
+    template: templates/admission.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    asserts:
+      - equal: {path: spec.failurePolicy, value: Fail}
+      - equal: {path: 'spec.matchConditions[0].expression', value: 'request.userInfo.username == "system:serviceaccount:krateo-system:incident-provider"'}
+      - equal: {path: 'spec.matchConstraints.resourceRules[0].operations', value: [CREATE, UPDATE, DELETE]}
+      - equal: {path: 'spec.matchConstraints.resourceRules[0].resources', value: [rolebindings]}
+      - matchRegex: {path: 'spec.validations[0].expression', pattern: "name == 'incident-check'"}
+      - matchRegex: {path: 'spec.validations[2].expression', pattern: 'incident-provider-check-reader-ns'}
+      - matchRegex: {path: 'spec.validations[1].expression', pattern: 'in \["krateo-system"\]'}
+  - it: allows the check service account alone when no group prefix is set
+    template: templates/admission.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    asserts:
+      - matchRegex: {path: 'spec.validations[3].expression', pattern: 'object.subjects.size\(\) == 1'}
+      - notMatchRegex: {path: 'spec.validations[3].expression', pattern: 'Group'}
+  - it: allows the check service account and that namespace's group with a prefix
+    template: templates/admission.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    set:
+      checks.tenant.subjectGroupPrefix: "krateo:incident-analysis:"
+    asserts:
+      - matchRegex: {path: 'spec.validations[3].expression', pattern: 'object.subjects.size\(\) == 2'}
+      - matchRegex: {path: 'spec.validations[3].expression', pattern: "object.subjects\\[1\\].name == 'krateo:incident-analysis:' \\+ object.metadata.namespace"}
+  - it: lists the platform namespaces given
+    template: templates/admission.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    set:
+      checks.platformNamespaces: [krateo-system, ops]
+    asserts:
+      - matchRegex: {path: 'spec.validations[1].expression', pattern: 'in \["krateo-system","ops"\]'}
+  - it: denies, not audits
+    template: templates/admission.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicyBinding}
+    asserts:
+      - equal: {path: spec.validationActions, value: [Deny]}
+  - it: gives the controller bind on the tenant role by name, without escalate on that path
+    template: templates/rbac.yaml
+    documentSelector: {path: kind, value: ClusterRole}
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [rbac.authorization.k8s.io]
+            resources: [clusterroles]
+            resourceNames: [incident-provider-check-reader-ns]
+            verbs: [bind]
+  - it: grants rolebindings get, list, create, update and delete and no token minting
+    template: templates/rbac.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [rbac.authorization.k8s.io]
+            resources: [rolebindings]
+            verbs: [get, list, create, update, delete]
+        documentSelector: {path: kind, value: ClusterRole}
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [serviceaccounts/token]
+            verbs: [create]
+        documentSelector: {path: kind, value: ClusterRole}
+  - it: lets the controller manage service accounts in the checks namespace only
+    template: templates/rbac.yaml
+    documentIndex: 2
+    asserts:
+      - equal: {path: kind, value: Role}
+      - equal: {path: metadata.namespace, value: krateo-incident-checks}
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [serviceaccounts]
+            verbs: [get, list, create, delete]
+  - it: creates the tenant role empty, and binds it by no ClusterRoleBinding
+    template: templates/checks.yaml
+    asserts:
+      - isKind: {of: ClusterRole}
+        documentSelector: {path: metadata.name, value: incident-provider-check-reader-ns}
+      - notExists: {path: rules}
+        documentSelector: {path: metadata.name, value: incident-provider-check-reader-ns}
+      - notEqual: {path: roleRef.name, value: incident-provider-check-reader-ns}
+        documentSelector: {path: kind, value: ClusterRoleBinding, matchMany: true}
+  - it: passes the tenancy to the controller, defaulting the platform namespace to the release's
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_PLATFORM_NAMESPACES, value: "krateo-system"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_TENANT_READER_ROLE, value: "incident-provider-check-reader-ns"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_TENANT_GROUP_PREFIX, value: ""}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_TENANT_IDENTITY_GRACE, value: "24h"}
+  - it: passes the platform namespaces given
+    template: templates/deployment.yaml
+    set:
+      checks.platformNamespaces: [krateo-system, ops]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_PLATFORM_NAMESPACES, value: "krateo-system,ops"}
+  - it: rejects values the schema does not declare
+    template: templates/deployment.yaml
+    set:
+      checks.tenant.extraSubjects: []
+    asserts:
+      - failedTemplate: {}
+  - it: compares the subject service account name exactly, with no prefix branch
+    template: templates/admission.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    asserts:
+      - matchRegex: {path: 'spec.validations[3].expression', pattern: 'object.subjects\[0\].name == variables.saName'}
+      - notMatchRegex: {path: 'spec.validations[3].expression', pattern: 'startsWith|matches|substring'}
+      - notMatchRegex: {path: 'spec.validations[3].expression', pattern: 'size\(\) <= 63'}
+  - it: keeps ConfigMap rights over a records namespace of its own, never the release namespace
+    template: templates/rbac.yaml
+    documentIndex: 4
+    asserts:
+      - equal: {path: kind, value: Role}
+      - equal: {path: metadata.namespace, value: krateo-incident-records}
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [configmaps]
+            verbs: [get, list, create, update, delete]
+  - it: grants no ConfigMap right in the release namespace
+    template: templates/rbac.yaml
+    documentSelector: {path: kind, value: Role, matchMany: true}
+    asserts:
+      - notContains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [configmaps]
+            verbs: [create, update, delete]
+        documentSelector: {path: metadata.namespace, value: krateo-system, matchMany: true}
+  - it: creates the records namespace, and passes it to the controller
+    template: templates/records.yaml
+    asserts:
+      - equal: {path: metadata.name, value: krateo-incident-records}
+  - it: passes the records namespace given
+    template: templates/deployment.yaml
+    set:
+      apply.recordsNamespace: my-records
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_RECORDS_NAMESPACE, value: "my-records"}
+  - it: lets the controller read its admission policy and binding by name, and nothing wider
+    template: templates/rbac.yaml
+    documentSelector: {path: kind, value: ClusterRole}
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [admissionregistration.k8s.io]
+            resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+            resourceNames: [incident-provider-tenant-bindings]
+            verbs: [get]
+  - it: tells the controller which policy it depends on
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_TENANT_POLICY, value: incident-provider-tenant-bindings}

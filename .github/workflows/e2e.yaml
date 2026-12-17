@@ -1,0 +1,38 @@
+name: e2e
+
+on:
+  pull_request:
+    branches:
+      - main
+      - 'release-*'
+  push:
+    branches:
+      - main
+      - 'release-*'
+
+permissions:
+  contents: read
+
+jobs:
+  tenant-confinement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5.1.0
+        with:
+          version: v3.19.0
+      - name: Build the controller and check images
+        run: |
+          docker build -t incident-provider:e2e .
+          docker build -t incident-provider-check:e2e check
+      - uses: helm/kind-action@v1.12.0
+        with:
+          version: v0.30.0
+          node_image: kindest/node:v1.33.4
+          cluster_name: e2e
+      - name: Load the images into kind
+        run: |
+          kind load docker-image incident-provider:e2e incident-provider-check:e2e --name e2e
+      - name: Tenant checks are confined to their namespace, with a planted control
+        run: hack/e2e-tenant-confinement.sh

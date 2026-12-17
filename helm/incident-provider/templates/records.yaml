@@ -1,0 +1,10 @@
+{{- if .Values.apply.createRecordsNamespace }}
+# Holds the output of tenant IncidentApply runs and nothing else. Tenants are given no right here.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.apply.recordsNamespace }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+{{- end }}

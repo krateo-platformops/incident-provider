@@ -46,7 +46,7 @@ import (
 
 const credentialsNamespace = "krateo-system"
 
-var applyCfg = ApplyConfig{Timeout: 2 * time.Minute, TTL: 720 * time.Hour, CredentialsNamespace: credentialsNamespace}
+var applyCfg = ApplyConfig{Tenancy: testTenancy, RecordsNamespace: "krateo-system", Timeout: 2 * time.Minute, TTL: 720 * time.Hour, CredentialsNamespace: credentialsNamespace}
 
 // policyAt is when the policy was installed; requests are created after it.
 var policyAt = time.Date(2026, 10, 5, 10, 0, 0, 0, time.UTC)

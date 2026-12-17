@@ -15,9 +15,12 @@ import (
 	"github.com/krateo-platformops/incident-provider/apis/incident/v1alpha1"
 )
 
+// testTenancy: every namespace the tests put incidents in is a platform one, as before tenancy existed.
+var testTenancy = Tenancy{Platform: []string{"krateo-system", "default", "demo"}, Grace: 24 * time.Hour}
+
 var (
 	t0  = time.Date(2026, 9, 25, 14, 0, 0, 0, time.UTC)
-	cfg = Config{PollInterval: time.Minute, SettleWindow: 5 * time.Minute, CheckTimeout: time.Minute}
+	cfg = Config{PollInterval: time.Minute, SettleWindow: 5 * time.Minute, CheckTimeout: time.Minute, Tenancy: testTenancy}
 )
 
 func at(d time.Duration) metav1.Time { return metav1.NewTime(t0.Add(d)) }
@@ -386,7 +389,7 @@ func TestCurrentScript(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if g := currentScript(tc.inc); g != tc.want {
+			if g := currentScript(cfg.Tenancy, tc.inc); g != tc.want {
 				t.Errorf("currentScript = %q, want %q", g, tc.want)
 			}
 		})
@@ -566,7 +569,7 @@ func TestNoVerdictBound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			inc := tc.inc
 			for i, r := range tc.runs {
-				s := currentScript(inc)
+				s := currentScript(cfg.Tenancy, inc)
 				if s == "" {
 					t.Fatalf("run %d: no current script", i+1)
 				}
@@ -585,7 +588,7 @@ func TestNoVerdictBound(t *testing.T) {
 				if !strings.Contains(c.Message, `doesn't have a resource type "nodes"`) {
 					t.Errorf("ChecksUnknown message %q lacks the output excerpt", c.Message)
 				}
-				if s := currentScript(inc); s != "" {
+				if s := currentScript(cfg.Tenancy, inc); s != "" {
 					t.Errorf("currentScript = %q once stopped, want none", s)
 				}
 			}
@@ -659,7 +662,7 @@ func TestSyncChecksUnknown(t *testing.T) {
 			if tc.want == metav1.ConditionFalse && c.Reason != v1alpha1.ReasonChecksResumed {
 				t.Errorf("reason = %s, want %s", c.Reason, v1alpha1.ReasonChecksResumed)
 			}
-			if s := currentScript(tc.inc); s != tc.wantNext {
+			if s := currentScript(cfg.Tenancy, tc.inc); s != tc.wantNext {
 				t.Errorf("currentScript = %q, want %q", s, tc.wantNext)
 			}
 		})
@@ -727,8 +730,8 @@ func TestObserveAlert(t *testing.T) {
 			if d := cmp.Diff(tc.wantChanges, reasons); d != "" {
 				t.Errorf("changes (-want +got):\n%s", d)
 			}
-			if tc.wantState == v1alpha1.StateClosed && currentScript(tc.inc) != "" {
-				t.Errorf("a Closed incident runs %q", currentScript(tc.inc))
+			if tc.wantState == v1alpha1.StateClosed && currentScript(cfg.Tenancy, tc.inc) != "" {
+				t.Errorf("a Closed incident runs %q", currentScript(cfg.Tenancy, tc.inc))
 			}
 		})
 	}
@@ -745,7 +748,7 @@ func TestFirstRunExitsZero(t *testing.T) {
 	}
 	step := func(t *testing.T, inc *v1alpha1.Incident, r result, wantState v1alpha1.State) {
 		t.Helper()
-		if s := currentScript(inc); s != r.script {
+		if s := currentScript(cfg.Tenancy, inc); s != r.script {
 			t.Fatalf("before %s at %v: current script %q", r.script, r.at.Sub(t0), s)
 		}
 		record(inc, cfg, r, r.at)
