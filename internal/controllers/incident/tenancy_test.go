@@ -121,7 +121,7 @@ func TestTenantIncidentRunsOnlyItsConfinedScripts(t *testing.T) {
 			if got := currentScript(testTenancy, tc.inc); got != tc.wantScript {
 				t.Errorf("currentScript = %q, want %q", got, tc.wantScript)
 			}
-			changes := syncScriptsRefused(testTenancy, tc.inc, "", t0)
+			changes := syncScriptsRefused(testTenancy, tc.inc, policyIssue{}, t0)
 			c := tc.inc.GetCondition(v1alpha1.TypeScriptsRefused)
 			if tc.wantRefuse == "" {
 				if c.Status == metav1.ConditionTrue || len(changes) != 0 {
@@ -135,7 +135,7 @@ func TestTenantIncidentRunsOnlyItsConfinedScripts(t *testing.T) {
 			if len(changes) != 1 {
 				t.Errorf("the refusal is announced once, got %d changes", len(changes))
 			}
-			if again := syncScriptsRefused(testTenancy, tc.inc, "", t0.Add(time.Minute)); len(again) != 0 {
+			if again := syncScriptsRefused(testTenancy, tc.inc, policyIssue{}, t0.Add(time.Minute)); len(again) != 0 {
 				t.Errorf("a refusal already recorded is not announced again: %v", again)
 			}
 			// Moving the scripts to the right field lifts the refusal.
@@ -144,7 +144,7 @@ func TestTenantIncidentRunsOnlyItsConfinedScripts(t *testing.T) {
 			} else {
 				tc.inc.Spec.ConfinedHowToFix = nil
 			}
-			syncScriptsRefused(testTenancy, tc.inc, "", t0.Add(2*time.Minute))
+			syncScriptsRefused(testTenancy, tc.inc, policyIssue{}, t0.Add(2*time.Minute))
 			if c := tc.inc.GetCondition(v1alpha1.TypeScriptsRefused); c.Status != metav1.ConditionFalse {
 				t.Errorf("want ScriptsRefused False once the scripts are in the right field, got %+v", c)
 			}
@@ -316,13 +316,10 @@ func identityEnv(t *testing.T, tenancy Tenancy, objs ...client.Object) (*Identit
 			t.Fatal(err)
 		}
 	}
-	objs = append(objs,
-		&admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: testPolicy}},
-		&admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: testPolicy},
-			Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: testPolicy,
-				ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}})
+	pol, bind := testPolicyObjects()
+	objs = append(objs, pol, bind)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
-	return NewIdentity(c, c, checksNamespace, tenancy).WithRole("incident-provider-check-reader-ns").WithPolicy(testPolicy), c
+	return NewIdentity(c, c, checksNamespace, tenancy).WithRole("incident-provider-check-reader-ns").WithPolicy(testPolicy).WithPolicyHashes(PolicyFingerprint(pol), BindingFingerprint(bind)), c
 }
 
 func nsObj(name string) *corev1.Namespace {
@@ -858,4 +855,134 @@ func TestARunAcrossASweptIdentityIsNotRecorded(t *testing.T) {
 	if lc := inc.Status.LastChecks; lc == nil || lc.Precondition == nil {
 		t.Error("a run under the recreated identity must be recorded")
 	}
+}
+
+// testPolicyObjects is a policy and binding shaped as the chart renders them (and the API server
+// defaults them).
+func testPolicyObjects() (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
+	fail, equiv, all := admissionregistrationv1.Fail, admissionregistrationv1.Equivalent, admissionregistrationv1.AllScopes
+	p := &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: testPolicy},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
+			FailurePolicy: &fail,
+			MatchConstraints: &admissionregistrationv1.MatchResources{
+				MatchPolicy: &equiv,
+				ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+					Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"},
+					Rule: admissionregistrationv1.Rule{APIGroups: []string{"rbac.authorization.k8s.io"}, APIVersions: []string{"*"},
+						Resources: []string{"rolebindings"}, Scope: &all}}}},
+				NamespaceSelector: &metav1.LabelSelector{}, ObjectSelector: &metav1.LabelSelector{},
+			},
+			MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "c", Expression: "request.userInfo.username == 'x'"}},
+			Variables:       []admissionregistrationv1.Variable{{Name: "rb", Expression: "object"}},
+			Validations: []admissionregistrationv1.Validation{
+				{Expression: "variables.rb.metadata.name == 'incident-check'", Message: "m"}},
+		}}
+	b := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: testPolicy},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: testPolicy,
+			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}}
+	return p, b
+}
+
+// An edited policy or binding is as bad as a missing one: the controller refuses tenant runs with
+// AdmissionPolicyDrifted, makes no identity, and accepts the policy again once it is put back.
+func TestEnsureFailsClosedOnADriftedAdmissionPolicy(t *testing.T) {
+	ctx := context.Background()
+	editPolicy := func(f func(*admissionregistrationv1.ValidatingAdmissionPolicy)) func(client.Client) {
+		return func(c client.Client) {
+			var p admissionregistrationv1.ValidatingAdmissionPolicy
+			_ = c.Get(ctx, types.NamespacedName{Name: testPolicy}, &p)
+			f(&p)
+			if err := c.Update(ctx, &p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ignore := admissionregistrationv1.Ignore
+	cases := []struct {
+		name string
+		edit func(client.Client)
+	}{
+		{"a validation made to allow everything", editPolicy(func(p *admissionregistrationv1.ValidatingAdmissionPolicy) { p.Spec.Validations[0].Expression = "true" })},
+		{"failurePolicy Ignore", editPolicy(func(p *admissionregistrationv1.ValidatingAdmissionPolicy) { p.Spec.FailurePolicy = &ignore })},
+		{"the controller's match condition changed", editPolicy(func(p *admissionregistrationv1.ValidatingAdmissionPolicy) {
+			p.Spec.MatchConditions[0].Expression = "false"
+		})},
+		{"a validation removed", editPolicy(func(p *admissionregistrationv1.ValidatingAdmissionPolicy) { p.Spec.Validations = nil })},
+		{"rolebindings no longer matched", editPolicy(func(p *admissionregistrationv1.ValidatingAdmissionPolicy) {
+			p.Spec.MatchConstraints.ResourceRules[0].Resources = []string{"nothings"}
+		})},
+		{"a namespace excluded", editPolicy(func(p *admissionregistrationv1.ValidatingAdmissionPolicy) {
+			p.Spec.MatchConstraints.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}}
+		})},
+		{"a binding that only warns besides denying", func(c client.Client) {
+			var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+			_ = c.Get(ctx, types.NamespacedName{Name: testPolicy}, &b)
+			b.Spec.ValidationActions = append(b.Spec.ValidationActions, admissionregistrationv1.Warn)
+			_ = c.Update(ctx, &b)
+		}},
+		{"a binding scoped to a namespace selector", func(c client.Client) {
+			var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+			_ = c.Get(ctx, types.NamespacedName{Name: testPolicy}, &b)
+			b.Spec.MatchResources = &admissionregistrationv1.MatchResources{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}}}
+			_ = c.Update(ctx, &b)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id, c := identityEnv(t, testTenancy, nsObj(tenantA))
+			if r, m := id.PolicyState(ctx, true); r != "" || m != "" {
+				t.Fatalf("baseline: %s %s", r, m)
+			}
+			tc.edit(c)
+			r, m := id.PolicyState(ctx, true)
+			if r != v1alpha1.ReasonAdmissionPolicyDrifted || !strings.Contains(m, "edited") && !strings.Contains(m, "does not deny") {
+				t.Fatalf("state = %s %q, want drifted", r, m)
+			}
+			if _, err := id.Ensure(ctx, tenantA); err == nil {
+				t.Fatal("Ensure made an identity under a drifted policy")
+			}
+			var sas corev1.ServiceAccountList
+			_ = c.List(ctx, &sas)
+			if len(sas.Items) != 0 {
+				t.Errorf("a service account was made: %v", sas.Items)
+			}
+		})
+	}
+	t.Run("put back, it is accepted again", func(t *testing.T) {
+		id, c := identityEnv(t, testTenancy, nsObj(tenantA))
+		editPolicy(func(p *admissionregistrationv1.ValidatingAdmissionPolicy) { p.Spec.Validations[0].Expression = "true" })(c)
+		if _, err := id.Ensure(ctx, tenantA); err == nil {
+			t.Fatal("want a refusal")
+		}
+		editPolicy(func(p *admissionregistrationv1.ValidatingAdmissionPolicy) {
+			p.Spec.Validations[0].Expression = "variables.rb.metadata.name == 'incident-check'"
+		})(c)
+		if _, err := id.Ensure(ctx, tenantA); err != nil {
+			t.Fatalf("the restored policy was refused: %v", err)
+		}
+	})
+	t.Run("no fingerprint configured fails closed", func(t *testing.T) {
+		id, _ := identityEnv(t, testTenancy, nsObj(tenantA))
+		id.WantPolicyHash = ""
+		if _, err := id.Ensure(ctx, tenantA); err == nil {
+			t.Fatal("an unverifiable policy was accepted")
+		}
+	})
+	t.Run("the incident says so", func(t *testing.T) {
+		id, c := identityEnv(t, testTenancy, nsObj(tenantA))
+		editPolicy(func(p *admissionregistrationv1.ValidatingAdmissionPolicy) { p.Spec.Validations[0].Expression = "true" })(c)
+		inc := tenantIncident(tenantA)
+		e := newExternal(newKube(), t0.Add(10*time.Minute))
+		e.cfg.Tenancy, e.pods.Tenancy, e.identity = testTenancy, testTenancy, id
+		if _, err := e.Observe(ctx, inc); err != nil {
+			t.Fatal(err)
+		}
+		cond := inc.GetCondition(v1alpha1.TypeScriptsRefused)
+		if cond.Status != metav1.ConditionTrue || cond.Reason != v1alpha1.ReasonAdmissionPolicyDrifted {
+			t.Errorf("condition = %+v", cond)
+		}
+		if e.plan.due || e.plan.probe {
+			t.Error("no check may be due")
+		}
+	})
 }

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	prv1 "github.com/krateo-platformops/provider-runtime/apis/common/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -40,8 +41,15 @@ type Identity struct {
 	// no tenant check runs.
 	Policy string
 
+	// WantPolicyHash and WantBindingHash are the fingerprints of the policy and binding the chart
+	// rendered (PolicyFingerprint, BindingFingerprint). The live ones must match: a policy edited to
+	// let more through is as good as none.
+	WantPolicyHash  string
+	WantBindingHash string
+
 	mu          sync.Mutex
 	policyAt    time.Time
+	policyReas  prv1.ConditionReason
 	policyProbl string
 }
 
@@ -55,48 +63,72 @@ func (i *Identity) WithPolicy(name string) *Identity {
 	return i
 }
 
-// PolicyProblem reads, live, whether the admission policy and its binding exist and deny (a binding
-// that only audits or warns does not confine anything), and says what is wrong, or "" when nothing
-// is. force skips the short cache. An unreadable policy is a problem too: it fails closed.
+// WithPolicyHashes sets the fingerprints the live policy and binding must have.
+func (i *Identity) WithPolicyHashes(policy, binding string) *Identity {
+	i.WantPolicyHash, i.WantBindingHash = policy, binding
+	return i
+}
+
+// PolicyProblem is PolicyState without the reason.
 func (i *Identity) PolicyProblem(ctx context.Context, force bool) string {
+	_, msg := i.PolicyState(ctx, force)
+	return msg
+}
+
+// PolicyState reads, live, whether the admission policy and its binding exist, are the ones the chart
+// rendered (their fingerprints), and deny; it returns "" and "" when all hold, else the reason
+// (AdmissionPolicyMissing, AdmissionPolicyDrifted) and what is wrong. force skips the short cache. An
+// unreadable policy is a problem too: it fails closed.
+func (i *Identity) PolicyState(ctx context.Context, force bool) (prv1.ConditionReason, string) {
 	if i == nil {
-		return "no tenant identity is configured"
+		return v1alpha1.ReasonAdmissionPolicyMissing, "no tenant identity is configured"
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if !force && !i.policyAt.IsZero() && time.Since(i.policyAt) < policyCacheFor {
-		return i.policyProbl
+		return i.policyReas, i.policyProbl
 	}
-	i.policyProbl = i.readPolicy(ctx)
+	i.policyReas, i.policyProbl = i.readPolicy(ctx)
 	i.policyAt = time.Now()
-	return i.policyProbl
+	return i.policyReas, i.policyProbl
 }
 
-func (i *Identity) readPolicy(ctx context.Context) string {
+func (i *Identity) readPolicy(ctx context.Context) (prv1.ConditionReason, string) {
+	missing := v1alpha1.ReasonAdmissionPolicyMissing
 	if i.Policy == "" {
-		return "no admission policy is configured for the tenant RoleBindings"
+		return missing, "no admission policy is configured for the tenant RoleBindings"
 	}
 	var p admissionregistrationv1.ValidatingAdmissionPolicy
 	if err := i.reader.Get(ctx, types.NamespacedName{Name: i.Policy}, &p); err != nil {
 		if apierrors.IsNotFound(err) {
-			return fmt.Sprintf("the ValidatingAdmissionPolicy %s does not exist", i.Policy)
+			return missing, fmt.Sprintf("the ValidatingAdmissionPolicy %s does not exist", i.Policy)
 		}
-		return fmt.Sprintf("cannot read the ValidatingAdmissionPolicy %s: %v", i.Policy, err)
+		return missing, fmt.Sprintf("cannot read the ValidatingAdmissionPolicy %s: %v", i.Policy, err)
 	}
 	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	if err := i.reader.Get(ctx, types.NamespacedName{Name: i.Policy}, &b); err != nil {
 		if apierrors.IsNotFound(err) {
-			return fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s does not exist", i.Policy)
+			return missing, fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s does not exist", i.Policy)
 		}
-		return fmt.Sprintf("cannot read the ValidatingAdmissionPolicyBinding %s: %v", i.Policy, err)
+		return missing, fmt.Sprintf("cannot read the ValidatingAdmissionPolicyBinding %s: %v", i.Policy, err)
+	}
+	drifted := v1alpha1.ReasonAdmissionPolicyDrifted
+	if i.WantPolicyHash == "" || i.WantBindingHash == "" {
+		return drifted, "no fingerprint of the admission policy is configured, so it cannot be verified"
 	}
 	if b.Spec.PolicyName != i.Policy {
-		return fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s binds policy %q, not %s", i.Policy, b.Spec.PolicyName, i.Policy)
+		return drifted, fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s binds policy %q, not %s", i.Policy, b.Spec.PolicyName, i.Policy)
 	}
 	if !slices.Contains(b.Spec.ValidationActions, admissionregistrationv1.Deny) {
-		return fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s does not deny (actions %v)", i.Policy, b.Spec.ValidationActions)
+		return drifted, fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s does not deny (actions %v)", i.Policy, b.Spec.ValidationActions)
 	}
-	return ""
+	if got := PolicyFingerprint(&p); got != i.WantPolicyHash {
+		return drifted, fmt.Sprintf("the ValidatingAdmissionPolicy %s is not what the chart rendered (fingerprint %s, want %s): it was edited", i.Policy, got[:12], i.WantPolicyHash[:12])
+	}
+	if got := BindingFingerprint(&b); got != i.WantBindingHash {
+		return drifted, fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s is not what the chart rendered (fingerprint %s, want %s): it was edited", i.Policy, got[:12], i.WantBindingHash[:12])
+	}
+	return "", ""
 }
 
 // errPolicy is returned by Ensure when the admission policy is missing: no identity is made.

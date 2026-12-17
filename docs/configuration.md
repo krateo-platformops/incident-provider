@@ -89,6 +89,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.platformNamespaces` | the release namespace | namespaces whose incidents run under the platform identity; everything else is a tenant. Only alert-provider's home namespace until alert-provider has the same list |
 | `apply.recordsNamespace`, `apply.createRecordsNamespace` | `krateo-incident-records`, `true` | namespace holding the output of tenant IncidentApply runs (tenants cannot read it) |
 | `checks.tenant.subjectGroupPrefix` | empty | adds Group `<prefix><namespace>` to each tenant RoleBinding |
+| `checks.tenant.namespacePatterns` | empty | regular expressions of the namespaces tenants get; `apply.recordsNamespace` may match none |
 | `checks.tenant.identityGrace` | `24h` | how long a tenant namespace keeps its identity after its last live confined incident |
 | `checks.imagePullSecrets`, `resources`, `podSecurityContext`, `nodeSelector`, `tolerations` | | the check pod template |
 | `checks.networkPolicy.enabled` | `true` | the check NetworkPolicy |
@@ -224,6 +225,27 @@ An incident is a tenant's when its own `metadata.namespace` is not in `checks.pl
   ValidatingAdmissionPolicy `<release>-tenant-bindings` and its binding of the same name, and the
   binding denies. Without them the incident gets `ScriptsRefused` with reason `AdmissionPolicyMissing`
   and an Event, and runs nothing until they are back.
+- The admission policy and its binding must also be the ones the chart rendered. The chart stamps
+  both with the annotation `observability.krateo.io/spec-hash` and hands the controller the same
+  fingerprints (SHA-256 of the JSON of every field that decides what they let through: failurePolicy,
+  matchPolicy, the resource rules and their scope, the match conditions, variables and validations;
+  for the binding, the policy name and actions) in `INCIDENT_PROVIDER_TENANT_POLICY_HASH` and
+  `INCIDENT_PROVIDER_TENANT_BINDING_HASH`. The controller recomputes them from the live objects, read
+  uncached. A policy edited to let more through, a failurePolicy of Ignore, a namespace selector that
+  exempts a namespace, a binding that does not deny, a param or an extra match: any difference gives
+  `ScriptsRefused` with reason `AdmissionPolicyDrifted`, and nothing tenant runs until it is put back
+  (`helm upgrade` does it). The annotation is for operators; the controller trusts the fingerprint it
+  was given, not the annotation, which anyone able to edit the policy can edit too.
+- A tenant that deletes, or edits, its own RoleBinding `incident-check` (a namespace admin can) only
+  breaks its own checks: the running check's pod loses its identity generation, so that run is dropped
+  and run again, and the next check recreates the RoleBinding with the right subjects. It gains nothing,
+  because binding the tenant check role takes the `bind` right on that ClusterRole, which only the
+  controller holds, so a RoleBinding the tenant writes itself cannot name it. The cost is a delayed
+  verdict, not a wrong one: a run that spans the deletion is never recorded.
+- `apply.recordsNamespace` must be a namespace tenants cannot reach. The chart refuses to render, and
+  the controller refuses to start, when it is the release namespace, the checks namespace, a platform
+  namespace, or matches a regular expression of `checks.tenant.namespacePatterns` (the namespaces
+  tenants are given; empty by default).
 - When `checks.tenant.subjectGroupPrefix` changes, the sweeper (every `SweepInterval`) rewrites the subjects
   of every existing RoleBinding to the new form (empty removes the group), and replaces one whose
   roleRef is wrong. Upgrade the chart so the admission policy carries the same prefix.

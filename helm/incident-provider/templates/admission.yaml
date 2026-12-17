@@ -1,14 +1,5 @@
 {{- include "incident-provider.requireAdmissionPolicy" . }}
 {{- $name := include "incident-provider.name" . }}
-{{- $controller := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "incident-provider.serviceAccountName" .) }}
-{{- $platform := splitList "," (include "incident-provider.platformNamespaces" .) }}
-{{- $prefix := .Values.checks.tenant.subjectGroupPrefix }}
-{{- $saExpr := printf "object.subjects[0].kind == 'ServiceAccount' && has(object.subjects[0].namespace) && object.subjects[0].namespace == %s && object.subjects[0].name == variables.saName" (.Values.checks.namespace | quote | replace "\"" "'") }}
-{{- $groupExpr := "" }}
-{{- if ne $prefix "" }}
-{{- $groupExpr = printf " && object.subjects[1].kind == 'Group' && object.subjects[1].apiGroup == 'rbac.authorization.k8s.io' && object.subjects[1].name == '%s' + object.metadata.namespace" $prefix }}
-{{- end }}
-{{- $subjects := printf "request.operation == 'DELETE' || (has(object.subjects) && object.subjects.size() == %d && %s%s)" (ternary 1 2 (eq $prefix "") | int) $saExpr $groupExpr }}
 # RBAC cannot say "this controller may write only THIS RoleBinding". This policy does, for the
 # controller's own identity and nobody else's (matchConditions): it may create, update and delete
 # only the RoleBinding "incident-check" of a tenant namespace, that names the tenant check role, whose
@@ -17,39 +8,28 @@
 # other subject, is refused. The subjects are checked by position, service account first, group
 # second, the order the controller writes them in: a comprehension over an unbounded list would exceed the
 # policy's cost budget. They need Kubernetes 1.30 (the chart does not render below it).
+# The spec is built in _helpers.tpl, and the controller refuses tenant runs when the live policy or
+# binding differs from it (AdmissionPolicyDrifted), so editing either by hand stops tenant checks.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ $name }}-tenant-bindings
   labels:
     {{- include "incident-provider.labels" . | nindent 4 }}
+  annotations:
+    observability.krateo.io/spec-hash: {{ include "incident-provider.tenantPolicyHash" . }}
 spec:
-  failurePolicy: Fail
+  failurePolicy: {{ (include "incident-provider.tenantPolicySpec" . | fromJson).failurePolicy }}
   matchConstraints:
+    matchPolicy: Equivalent
     resourceRules:
-      - apiGroups: ["rbac.authorization.k8s.io"]
-        apiVersions: ["*"]
-        operations: ["CREATE", "UPDATE", "DELETE"]
-        resources: ["rolebindings"]
+      {{- (include "incident-provider.tenantPolicySpec" . | fromJson).resourceRules | toYaml | nindent 6 }}
   matchConditions:
-    - name: written-by-the-incident-controller
-      expression: request.userInfo.username == {{ $controller | quote }}
+    {{- (include "incident-provider.tenantPolicySpec" . | fromJson).matchConditions | toYaml | nindent 4 }}
   variables:
-    - name: rb
-      expression: "request.operation == 'DELETE' ? oldObject : object"
-    - name: saName
-      expression: "'{{ "incident-check-ns-" }}' + variables.rb.metadata.namespace"
+    {{- (include "incident-provider.tenantPolicySpec" . | fromJson).variables | toYaml | nindent 4 }}
   validations:
-    - expression: variables.rb.metadata.name == 'incident-check'
-      message: the incident controller writes only the RoleBinding incident-check
-    - expression: {{ printf "!(variables.rb.metadata.namespace in %s)" ($platform | toJson) | quote }}
-      message: the incident controller binds no check role in a platform namespace
-    - expression: >-
-        variables.rb.roleRef.apiGroup == 'rbac.authorization.k8s.io' && variables.rb.roleRef.kind == 'ClusterRole' &&
-        variables.rb.roleRef.name == {{ include "incident-provider.tenantReaderRole" . | quote }}
-      message: the RoleBinding must name the tenant check ClusterRole, and no other
-    - expression: {{ $subjects | quote }}
-      message: {{ printf "the subjects must be exactly the namespace's check service account%s" (ternary "" (printf " and the group %s<namespace>" $prefix) (eq $prefix "")) | quote }}
+    {{- (include "incident-provider.tenantPolicySpec" . | fromJson).validations | toYaml | nindent 4 }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -57,6 +37,7 @@ metadata:
   name: {{ $name }}-tenant-bindings
   labels:
     {{- include "incident-provider.labels" . | nindent 4 }}
+  annotations:
+    observability.krateo.io/spec-hash: {{ include "incident-provider.tenantBindingHash" . }}
 spec:
-  policyName: {{ $name }}-tenant-bindings
-  validationActions: ["Deny"]
+  {{- include "incident-provider.tenantBindingSpec" . | fromJson | toYaml | nindent 2 }}

@@ -83,9 +83,18 @@ func TestGroupPrefixChangeReconcilesBindingsEnvtest(t *testing.T) {
 			ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}}); err != nil {
 		t.Fatal(err)
 	}
+	// The fingerprints of what the API server stored: the chart's are compared with these in CI.
+	var livePolicy admissionregistrationv1.ValidatingAdmissionPolicy
+	var liveBinding admissionregistrationv1.ValidatingAdmissionPolicyBinding
+	if err := kube.Get(ctx, client.ObjectKey{Name: policy}, &livePolicy); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Get(ctx, client.ObjectKey{Name: policy}, &liveBinding); err != nil {
+		t.Fatal(err)
+	}
 	identityFor := func(prefix string) *Identity {
 		tn := Tenancy{Platform: []string{"krateo-system"}, GroupPrefix: prefix, Grace: testTenancy.Grace}
-		id := NewIdentity(kube, kube, checks, tn).WithRole("tenant-reader").WithPolicy(policy)
+		id := NewIdentity(kube, kube, checks, tn).WithRole("tenant-reader").WithPolicy(policy).WithPolicyHashes(PolicyFingerprint(&livePolicy), BindingFingerprint(&liveBinding))
 		return id
 	}
 	subjects := func(ns string) ([]string, types.UID) {

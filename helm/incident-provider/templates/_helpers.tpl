@@ -92,3 +92,62 @@ alert-provider's home namespace until alert-provider has the same list.
 {{- define "incident-provider.tenantReaderRole" -}}
 {{- printf "%s-check-reader-ns" (include "incident-provider.name" .) }}
 {{- end }}
+
+{{/*
+The spec of the policy that confines the controller's RoleBinding writes, as JSON. Every field that
+decides what the policy lets through is set here, explicitly (scope, matchPolicy and the rest), so
+that the live object, which the API server defaults, can be fingerprinted field by field
+(internal/controllers/incident/policyfingerprint.go computes the same JSON from the live object).
+*/}}
+{{- define "incident-provider.tenantPolicySpec" -}}
+{{- $controller := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "incident-provider.serviceAccountName" .) }}
+{{- $platform := splitList "," (include "incident-provider.platformNamespaces" .) }}
+{{- $prefix := .Values.checks.tenant.subjectGroupPrefix }}
+{{- $saExpr := printf "object.subjects[0].kind == 'ServiceAccount' && has(object.subjects[0].namespace) && object.subjects[0].namespace == '%s' && object.subjects[0].name == variables.saName" .Values.checks.namespace }}
+{{- $groupExpr := "" }}
+{{- if ne $prefix "" }}
+{{- $groupExpr = printf " && object.subjects[1].kind == 'Group' && object.subjects[1].apiGroup == 'rbac.authorization.k8s.io' && object.subjects[1].name == '%s' + object.metadata.namespace" $prefix }}
+{{- end }}
+{{- $subjects := printf "request.operation == 'DELETE' || (has(object.subjects) && object.subjects.size() == %d && %s%s)" (ternary 1 2 (eq $prefix "") | int) $saExpr $groupExpr }}
+{{- $spec := dict
+  "failurePolicy" "Fail"
+  "matchPolicy" "Equivalent"
+  "resourceRules" (list (dict "apiGroups" (list "rbac.authorization.k8s.io") "apiVersions" (list "*") "operations" (list "CREATE" "UPDATE" "DELETE") "resources" (list "rolebindings") "scope" "*"))
+  "matchConditions" (list (dict "name" "written-by-the-incident-controller" "expression" (printf "request.userInfo.username == %s" ($controller | quote))))
+  "variables" (list
+    (dict "name" "rb" "expression" "request.operation == 'DELETE' ? oldObject : object")
+    (dict "name" "saName" "expression" "'incident-check-ns-' + variables.rb.metadata.namespace"))
+  "validations" (list
+    (dict "expression" "variables.rb.metadata.name == 'incident-check'" "message" "the incident controller writes only the RoleBinding incident-check")
+    (dict "expression" (printf "!(variables.rb.metadata.namespace in %s)" ($platform | toJson)) "message" "the incident controller binds no check role in a platform namespace")
+    (dict "expression" (printf "variables.rb.roleRef.apiGroup == 'rbac.authorization.k8s.io' && variables.rb.roleRef.kind == 'ClusterRole' && variables.rb.roleRef.name == %s" (include "incident-provider.tenantReaderRole" . | quote)) "message" "the RoleBinding must name the tenant check ClusterRole, and no other")
+    (dict "expression" $subjects "message" (printf "the subjects must be exactly the namespace's check service account%s" (ternary "" (printf " and the group %s<namespace>" $prefix) (eq $prefix ""))))) }}
+{{- $spec | toJson -}}
+{{- end }}
+
+{{- define "incident-provider.tenantBindingSpec" -}}
+{{- dict "policyName" (printf "%s-tenant-bindings" (include "incident-provider.name" .)) "validationActions" (list "Deny") | toJson -}}
+{{- end }}
+
+{{/* The fingerprints the controller compares the live policy and binding with. */}}
+{{- define "incident-provider.tenantPolicyHash" -}}
+{{- include "incident-provider.tenantPolicySpec" . | sha256sum -}}
+{{- end }}
+{{- define "incident-provider.tenantBindingHash" -}}
+{{- include "incident-provider.tenantBindingSpec" . | sha256sum -}}
+{{- end }}
+
+{{/*
+The records namespace holds the output of tenant applies. It must be one tenants cannot reach: not the
+release namespace, not the checks namespace, not a platform namespace, and matching none of
+checks.tenant.namespacePatterns. The controller refuses to start on the same grounds.
+*/}}
+{{- define "incident-provider.requireRecordsNamespace" -}}
+{{- $r := .Values.apply.recordsNamespace }}
+{{- if eq $r .Release.Namespace }}{{ fail (printf "apply.recordsNamespace %q is the release namespace: the output of tenant applies needs a namespace of its own" $r) }}{{ end }}
+{{- if eq $r .Values.checks.namespace }}{{ fail (printf "apply.recordsNamespace %q is the checks namespace, where tenant check pods run" $r) }}{{ end }}
+{{- if has $r (splitList "," (include "incident-provider.platformNamespaces" .)) }}{{ fail (printf "apply.recordsNamespace %q is a platform namespace" $r) }}{{ end }}
+{{- range (.Values.checks.tenant.namespacePatterns | default list) }}
+{{- if regexMatch . $r }}{{ fail (printf "apply.recordsNamespace %q matches the tenant namespace pattern %q (checks.tenant.namespacePatterns)" $r .) }}{{ end }}
+{{- end }}
+{{- end }}

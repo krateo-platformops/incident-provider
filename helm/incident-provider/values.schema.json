@@ -79,6 +79,11 @@
               "pattern": "^[A-Za-z0-9:._/@-]*$",
               "description": "When not empty, each tenant namespace's RoleBinding also binds the Group <prefix><namespace>."
             },
+            "namespacePatterns": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Regular expressions of the namespaces tenants get; apply.recordsNamespace may match none."
+            },
             "identityGrace": {
               "type": "string",
               "pattern": "^[0-9]+(ns|us|ms|s|m|h)$",

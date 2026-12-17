@@ -1,0 +1,208 @@
+---
+# Source: incident-provider/templates/admission.yaml
+# RBAC cannot say "this controller may write only THIS RoleBinding". This policy does, for the
+# controller's own identity and nobody else's (matchConditions): it may create, update and delete
+# only the RoleBinding "incident-check" of a tenant namespace, that names the tenant check role, whose
+# subjects are exactly that namespace's check service account and, when checks.tenant.subjectGroupPrefix
+# is set, that namespace's one group: a binding in tenant-a carrying tenant-b's group, or any
+# other subject, is refused. The subjects are checked by position, service account first, group
+# second, the order the controller writes them in: a comprehension over an unbounded list would exceed the
+# policy's cost budget. They need Kubernetes 1.30 (the chart does not render below it).
+# The spec is built in _helpers.tpl, and the controller refuses tenant runs when the live policy or
+# binding differs from it (AdmissionPolicyDrifted), so editing either by hand stops tenant checks.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: incident-provider-tenant-bindings
+  labels:
+    helm.sh/chart: incident-provider-0.0.0
+    app.kubernetes.io/name: incident-provider
+    app.kubernetes.io/instance: ip
+    app.kubernetes.io/version: "0.0.0"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    observability.krateo.io/spec-hash: a855fe741b25f56b03d06808a6238d558b94dc6b657c98427acb3155c3037da7
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups:
+        - rbac.authorization.k8s.io
+        apiVersions:
+        - '*'
+        operations:
+        - CREATE
+        - UPDATE
+        - DELETE
+        resources:
+        - rolebindings
+        scope: '*'
+  matchConditions:
+    - expression: request.userInfo.username == "system:serviceaccount:default:incident-provider"
+      name: written-by-the-incident-controller
+  variables:
+    - expression: 'request.operation == ''DELETE'' ? oldObject : object'
+      name: rb
+    - expression: '''incident-check-ns-'' + variables.rb.metadata.namespace'
+      name: saName
+  validations:
+    - expression: variables.rb.metadata.name == 'incident-check'
+      message: the incident controller writes only the RoleBinding incident-check
+    - expression: '!(variables.rb.metadata.namespace in ["default"])'
+      message: the incident controller binds no check role in a platform namespace
+    - expression: variables.rb.roleRef.apiGroup == 'rbac.authorization.k8s.io' && variables.rb.roleRef.kind
+        == 'ClusterRole' && variables.rb.roleRef.name == "incident-provider-check-reader-ns"
+      message: the RoleBinding must name the tenant check ClusterRole, and no other
+    - expression: request.operation == 'DELETE' || (has(object.subjects) && object.subjects.size()
+        == 2 && object.subjects[0].kind == 'ServiceAccount' && has(object.subjects[0].namespace)
+        && object.subjects[0].namespace == 'krateo-incident-checks' && object.subjects[0].name
+        == variables.saName && object.subjects[1].kind == 'Group' && object.subjects[1].apiGroup
+        == 'rbac.authorization.k8s.io' && object.subjects[1].name == 'e2e:incident:' +
+        object.metadata.namespace)
+      message: the subjects must be exactly the namespace's check service account and
+        the group e2e:incident:<namespace>
+---
+# Source: incident-provider/templates/admission.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: incident-provider-tenant-bindings
+  labels:
+    helm.sh/chart: incident-provider-0.0.0
+    app.kubernetes.io/name: incident-provider
+    app.kubernetes.io/instance: ip
+    app.kubernetes.io/version: "0.0.0"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    observability.krateo.io/spec-hash: 5d71e00342a2b36f4c969058e605712121f2d4d7246e21a1589893a3229bd8a8
+spec:
+  policyName: incident-provider-tenant-bindings
+  validationActions:
+  - Deny
+---
+# Source: incident-provider/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: incident-provider
+  namespace: default
+  labels:
+    helm.sh/chart: incident-provider-0.0.0
+    app.kubernetes.io/name: incident-provider
+    app.kubernetes.io/instance: ip
+    app.kubernetes.io/version: "0.0.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: incident-provider
+      app.kubernetes.io/instance: ip
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: incident-provider
+        app.kubernetes.io/instance: ip
+      annotations:
+        # The controller reads the template at start: a change rolls the pod.
+        checksum/check-pod: d0c380229192b72f7a7e29c12282ea911f9047c8d726ef9991c29692e708f43c
+    spec:
+      serviceAccountName: incident-provider
+      securityContext:
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: "ghcr.io/krateo-platformops/incident-provider:0.0.0"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          env:
+            - name: INCIDENT_PROVIDER_DEBUG
+              value: "false"
+            - name: INCIDENT_PROVIDER_POLL_INTERVAL
+              value: "1m"
+            - name: INCIDENT_PROVIDER_SETTLE_WINDOW
+              value: "5m"
+            - name: INCIDENT_PROVIDER_NO_VERDICT_RUNS
+              value: "6"
+            - name: INCIDENT_PROVIDER_NO_VERDICT_FOR
+              value: "24h"
+            - name: INCIDENT_PROVIDER_ALERT_GONE_GRACE
+              value: "10m"
+            - name: INCIDENT_PROVIDER_RETENTION
+              value: "720h"
+            - name: INCIDENT_PROVIDER_SYNC_PERIOD
+              value: "1h"
+            - name: INCIDENT_PROVIDER_MAX_RECONCILE_RATE
+              value: "5"
+            - name: INCIDENT_PROVIDER_LEADER_ELECTION
+              value: "true"
+            - name: INCIDENT_PROVIDER_CHECKS_NAMESPACE
+              value: "krateo-incident-checks"
+            - name: INCIDENT_PROVIDER_CHECK_READER_ROLE
+              value: "incident-provider-check-reader"
+            - name: INCIDENT_PROVIDER_TENANT_READER_ROLE
+              value: "incident-provider-check-reader-ns"
+            - name: INCIDENT_PROVIDER_PLATFORM_NAMESPACES
+              value: "default"
+            - name: INCIDENT_PROVIDER_TENANT_POLICY
+              value: "incident-provider-tenant-bindings"
+            - name: INCIDENT_PROVIDER_TENANT_POLICY_HASH
+              value: "a855fe741b25f56b03d06808a6238d558b94dc6b657c98427acb3155c3037da7"
+            - name: INCIDENT_PROVIDER_TENANT_BINDING_HASH
+              value: "5d71e00342a2b36f4c969058e605712121f2d4d7246e21a1589893a3229bd8a8"
+            - name: INCIDENT_PROVIDER_TENANT_GROUP_PREFIX
+              value: "e2e:incident:"
+            - name: INCIDENT_PROVIDER_TENANT_IDENTITY_GRACE
+              value: "24h"
+            - name: INCIDENT_PROVIDER_RECORDS_NAMESPACE
+              value: "krateo-incident-records"
+            - name: INCIDENT_PROVIDER_CHECK_READER_REFRESH
+              value: "5m"
+            - name: INCIDENT_PROVIDER_CHECK_TIMEOUT
+              value: "60s"
+            - name: INCIDENT_PROVIDER_APPLY_TIMEOUT
+              value: "120s"
+            - name: INCIDENT_PROVIDER_APPLY_TTL
+              value: "720h"
+            - name: INCIDENT_PROVIDER_CREDENTIALS_NAMESPACE
+              value: "default"
+            - name: INCIDENT_PROVIDER_CHECK_POD_TEMPLATE
+              value: /etc/incident-provider/check-pod.yaml
+          ports:
+            - name: metrics
+              containerPort: 8080
+            - name: health
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          volumeMounts:
+            - name: check-pod
+              mountPath: /etc/incident-provider
+              readOnly: true
+          resources:
+            limits:
+              cpu: 200m
+              memory: 128Mi
+            requests:
+              cpu: 20m
+              memory: 64Mi
+      volumes:
+        - name: check-pod
+          configMap:
+            name: incident-provider-check-pod

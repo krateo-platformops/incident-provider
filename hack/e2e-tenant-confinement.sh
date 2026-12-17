@@ -10,6 +10,10 @@
 #                                              tell a leak from a confined run and this script fails
 #   tenant-b incident with legacy scripts      is refused (condition ScriptsRefused), no pod is created
 #   tenant-c incident with a legacy applyAction is refused the same way, and gets no identity
+#   tenant-e incident, admission policy EDITED to allow everything: refused (AdmissionPolicyDrifted),
+#                                              no identity, no pod; put back: the refusal lifts
+#   tenant-f IncidentApply, run as a real client certificate: its output goes to the records namespace,
+#                                              the tenant sees none of it
 #   tenant-d incident, admission policy binding deleted: refused (AdmissionPolicyMissing), no identity,
 #                                              no pod; restored: the refusal lifts and the check runs
 set -uo pipefail
@@ -50,7 +54,8 @@ need kubectl -n tenant-a create secret generic canary-secret --from-literal=toke
 
 echo "== install the CRDs and the chart"
 need kubectl apply -f "$root/helm/incident-provider-crds/templates/observability.krateo.io_incidents.yaml" \
-  -f "$root/helm/incident-provider-crds/templates/observability.krateo.io_incidentapplies.yaml"
+  -f "$root/helm/incident-provider-crds/templates/observability.krateo.io_incidentapplies.yaml" \
+  -f "$root/helm/incident-provider-crds/templates/incidentapply-requested-by.yaml"
 chart="$(mktemp -d)/incident-provider"
 cp -R "$root/helm/incident-provider" "$chart"
 sed -i 's/CHART_VERSION/0.0.0/g' "$chart/Chart.yaml"
@@ -274,6 +279,124 @@ lifted() { [ "$(kubectl -n tenant-d get incident confined-d -o jsonpath='{.statu
 until_ok 120 "the refusal to lift once the binding is back" lifted
 until_ok 240 "tenant-d's check output once the binding is back" has_output tenant-d confined-d
 echo "PASS: the binding is back: the refusal lifted and tenant-d's check ran"
+
+echo "== an edited admission policy is as bad as a missing one"
+policy=incident-provider-tenant-bindings
+orig_expr="$(kubectl get validatingadmissionpolicy "$policy" -o jsonpath='{.spec.validations[0].expression}')" || fail "cannot read the policy"
+[ -n "$orig_expr" ] || fail "the policy has no first validation"
+need kubectl patch validatingadmissionpolicy "$policy" --type=json \
+  -p "$(jq -nc '[{op:"replace",path:"/spec/validations/0/expression",value:"true"}]')"
+need kubectl create namespace tenant-e
+need kubectl apply -f - <<YAML
+apiVersion: observability.krateo.io/v1alpha1
+kind: Incident
+metadata:
+  name: confined-e
+  namespace: tenant-e
+  labels: {observability.krateo.io/analysis: human}
+spec:
+  alertRef: {name: alert-e, namespace: tenant-e}
+  confinedHowToFix:
+    precondition: |
+      echo tenant-e-ran
+      exit 42
+YAML
+need kubectl -n tenant-e patch incident confined-e --subresource=status --type=merge -p '{"status":{"state":"Open"}}'
+until_ok 120 "AdmissionPolicyDrifted on confined-e" bash -c "[ \"\$(kubectl -n tenant-e get incident confined-e -o jsonpath='{.status.conditions[?(@.type==\"ScriptsRefused\")].reason}')\" = AdmissionPolicyDrifted ]"
+kubectl -n tenant-e get incident confined-e -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].message}'; echo
+sleep 20
+uid_e="$(kubectl -n tenant-e get incident confined-e -o jsonpath='{.metadata.uid}')"
+[ -z "$(kubectl -n "$CHECKS_NS" get pods -l "observability.krateo.io/incident-uid=$uid_e" -o name)" ] || fail "a tenant check ran under an edited admission policy"
+if kubectl -n "$CHECKS_NS" get serviceaccount incident-check-ns-tenant-e >/dev/null 2>&1; then fail "a tenant identity was made under an edited admission policy"; fi
+if kubectl -n tenant-e get rolebinding incident-check >/dev/null 2>&1; then fail "a tenant RoleBinding was made under an edited admission policy"; fi
+echo "PASS: the policy was edited to allow everything: AdmissionPolicyDrifted, no pod, no identity, no RoleBinding"
+need kubectl patch validatingadmissionpolicy "$policy" --type=json \
+  -p "$(jq -nc --arg e "$orig_expr" '[{op:"replace",path:"/spec/validations/0/expression",value:$e}]')"
+lifted_e() { [ "$(kubectl -n tenant-e get incident confined-e -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].status}')" = False ]; }
+until_ok 120 "the refusal to lift once the policy is put back" lifted_e
+until_ok 240 "tenant-e's check output once the policy is put back" has_output tenant-e confined-e
+echo "PASS: the policy is back: the refusal lifted and tenant-e's check ran"
+
+echo "== the output of a tenant apply goes to the records namespace, and the tenant sees none of it"
+need kubectl create namespace tenant-f
+# A login as authn issues it: a client certificate of the cluster CA for the user, in the Secret
+# <user>-clientconfig. The key never touches a disk: it lives in this shell and in that Secret.
+key="$(openssl genrsa 2048 2>/dev/null)" || fail "cannot make a key"
+csr="$(openssl req -new -key <(printf '%s\n' "$key") -subj /CN=alice 2>/dev/null)" || fail "cannot make a request"
+need kubectl apply -f - <<YAML
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata: {name: alice}
+spec:
+  request: $(printf '%s\n' "$csr" | base64 | tr -d '\n')
+  signerName: kubernetes.io/kube-apiserver-client
+  expirationSeconds: 86400
+  usages: [client auth]
+YAML
+need kubectl certificate approve alice
+signed() { [ -n "$(kubectl get csr alice -o jsonpath='{.status.certificate}')" ]; }
+until_ok 60 "the certificate for alice" signed
+cert="$(kubectl get csr alice -o jsonpath='{.status.certificate}' | base64 -d)"
+need kubectl -n "$PLATFORM_NS" create secret generic alice-clientconfig \
+  --from-literal=client-certificate-data="$cert" --from-literal=client-key-data="$key"
+unset key
+need kubectl apply -f - <<YAML
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: incident-operator, namespace: tenant-f}
+rules:
+  - apiGroups: [observability.krateo.io]
+    resources: [incidents]
+    verbs: [get, list, patch]
+  - apiGroups: [observability.krateo.io]
+    resources: [incidentapplies]
+    verbs: [get, list, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: incident-operator, namespace: tenant-f}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: incident-operator}
+subjects: [{apiGroup: rbac.authorization.k8s.io, kind: User, name: alice}]
+---
+apiVersion: observability.krateo.io/v1alpha1
+kind: Incident
+metadata:
+  name: apply-f
+  namespace: tenant-f
+  labels: {observability.krateo.io/analysis: human}
+spec:
+  alertRef: {name: alert-f, namespace: tenant-f}
+  confinedHowToFix:
+    precondition: |
+      exit 42
+    apply: |
+      echo "apply-ran-as: \$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')"
+YAML
+need kubectl -n tenant-f patch incident apply-f --subresource=status --type=merge -p '{"status":{"state":"Open"}}'
+# The request is made as alice; the admission policy writes spec.requestedBy from who the API server
+# authenticated, so what alice puts there does not matter.
+need kubectl --as=alice apply -f - <<YAML
+apiVersion: observability.krateo.io/v1alpha1
+kind: IncidentApply
+metadata: {name: run-1, namespace: tenant-f}
+spec:
+  incidentRef: {name: apply-f}
+  requestedBy: {username: someone-else}
+YAML
+[ "$(kubectl -n tenant-f get incidentapply run-1 -o jsonpath='{.spec.requestedBy.username}')" = alice ] || fail "requestedBy was not written by the admission policy"
+phase_of() { kubectl -n tenant-f get incidentapply run-1 -o jsonpath='{.status.phase}'; }
+until_ok 240 "the apply to finish" bash -c "case \"\$(kubectl -n tenant-f get incidentapply run-1 -o jsonpath='{.status.phase}')\" in Succeeded|Failed|Rejected) true;; *) false;; esac"
+kubectl -n tenant-f get incidentapply run-1 -o jsonpath='{.status}'; echo
+[ "$(phase_of)" = Succeeded ] || fail "the apply did not succeed: $(kubectl -n tenant-f get incidentapply run-1 -o jsonpath='{.status.message}')"
+[ -z "$(kubectl -n tenant-f get incidentapply run-1 -o jsonpath='{.status.output}')" ] || fail "the tenant's IncidentApply carries the output"
+ref="$(kubectl -n tenant-f get incidentapply run-1 -o jsonpath='{.status.outputRef}')"
+[ -n "$ref" ] || fail "no outputRef"
+rec="$(kubectl -n krateo-incident-records get configmap "$ref" -o json)" || fail "no record $ref in the records namespace"
+echo "$rec" | jq -r '.data | to_entries[] | "\(.key): \(.value)"'
+echo "$rec" | jq -e '[.data[]] | any(contains("apply-ran-as: alice"))' >/dev/null || fail "the record lacks the apply output run as alice"
+[ "$(kubectl auth can-i get configmaps -n krateo-incident-records --as alice)" = no ] || fail "alice can read the records namespace"
+[ "$(kubectl auth can-i get configmaps -n krateo-incident-records --as system:serviceaccount:tenant-f:default)" = no ] || fail "a tenant service account can read the records namespace"
+echo "PASS: the apply ran as alice; its output is in krateo-incident-records/$ref, not in the IncidentApply, and no tenant can read the records namespace"
 
 echo "== deleting tenant-a removes its service account and RoleBinding"
 need kubectl delete namespace tenant-a --wait=false
