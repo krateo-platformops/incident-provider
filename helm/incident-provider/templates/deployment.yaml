@@ -60,8 +60,16 @@ spec:
               value: {{ include "incident-provider.tenantReaderRole" . | quote }}
             - name: INCIDENT_PROVIDER_PLATFORM_NAMESPACES
               value: {{ include "incident-provider.platformNamespaces" . | quote }}
+            - name: INCIDENT_PROVIDER_RELEASE_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: INCIDENT_PROVIDER_TENANT_NAMESPACE_PATTERNS
+              value: {{ (.Values.checks.tenant.namespacePatterns | default list) | toJson | quote }}
             - name: INCIDENT_PROVIDER_TENANT_POLICY
               value: {{ printf "%s-tenant-bindings" (include "incident-provider.name" .) | quote }}
+            - name: INCIDENT_PROVIDER_TENANT_POLICY_HASH
+              value: {{ include "incident-provider.tenantPolicyHash" . | quote }}
+            - name: INCIDENT_PROVIDER_TENANT_BINDING_HASH
+              value: {{ include "incident-provider.tenantBindingHash" . | quote }}
             - name: INCIDENT_PROVIDER_TENANT_GROUP_PREFIX
               value: {{ .Values.checks.tenant.subjectGroupPrefix | quote }}
             - name: INCIDENT_PROVIDER_TENANT_IDENTITY_GRACE

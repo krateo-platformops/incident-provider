@@ -62,6 +62,9 @@ type Options struct {
 	// TenantPolicy names the ValidatingAdmissionPolicy and binding that confine the controller's
 	// RoleBinding writes; tenant checks run only while both exist.
 	TenantPolicy string
+	// TenantPolicyHash and TenantBindingHash are the fingerprints of the policy and binding the chart
+	// rendered; the live ones must match.
+	TenantPolicyHash, TenantBindingHash string
 	// SweepInterval is how often the identities of tenant namespaces that no longer need one are
 	// deleted.
 	SweepInterval time.Duration
@@ -110,7 +113,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		}
 	}
 
-	identity := NewIdentity(mgr.GetClient(), mgr.GetAPIReader(), pods.Namespace, cfg.Tenancy).WithRole(o.TenantRole).WithPolicy(o.TenantPolicy)
+	identity := NewIdentity(mgr.GetClient(), mgr.GetAPIReader(), pods.Namespace, cfg.Tenancy).WithRole(o.TenantRole).WithPolicy(o.TenantPolicy).WithPolicyHashes(o.TenantPolicyHash, o.TenantBindingHash)
 	if o.SweepInterval > 0 {
 		if err := SetupSweeper(mgr, NewSweeper(identity, o.SweepInterval, log)); err != nil {
 			return fmt.Errorf("failed to set up the tenant identity sweeper: %w", err)
@@ -361,12 +364,12 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 	before := inc.Status.DeepCopy()
 	changes, consumed := applySpec(inc, now)
 	e.plan = plan{changes: changes, consumeApplied: consumed}
-	policyProblem := ""
+	var policy policyIssue
 	if e.identity != nil && e.cfg.Tenancy.Tenant(inc.Namespace) && hasScripts(inc.Spec.ConfinedHowToFix) {
 		// Live (briefly cached): without the admission policy no tenant identity is made.
-		policyProblem = e.identity.PolicyProblem(ctx, false)
+		policy.reason, policy.message = e.identity.PolicyState(ctx, false)
 	}
-	e.plan.changes = append(e.plan.changes, syncScriptsRefused(e.cfg.Tenancy, inc, policyProblem, now)...)
+	e.plan.changes = append(e.plan.changes, syncScriptsRefused(e.cfg.Tenancy, inc, policy, now)...)
 	e.plan.changes = append(e.plan.changes, observeAlert(inc, e.cfg, e.readAlert(ctx, inc, now), now)...)
 	if !e.cfg.Tenancy.Tenant(inc.Namespace) {
 		// A tenant incident's applyAction (spec.confinedHowToFix.applyAction) is the portal's alone:
@@ -424,12 +427,12 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 	syncChecksUnknown(inc, now)
 	e.plan.dirty = consumed || !equality.Semantic.DeepEqual(before, &inc.Status)
 	lastRun := e.runs.get(inc.UID)
-	e.plan.due = e.plan.live == nil && policyProblem == "" && checkDue(inc, e.cfg, lastRun, now)
+	e.plan.due = e.plan.live == nil && policy.message == "" && checkDue(inc, e.cfg, lastRun, now)
 	e.plan.requestReanalysis = staleReanalysisDue(inc)
 	if e.plan.noVerdict != nil && !noVerdictReanalysisDue(inc) {
 		e.plan.noVerdict = nil
 	}
-	e.plan.probe = policyProblem == "" && !e.plan.probing && e.plan.probed == "" && e.plan.noVerdict == nil && probeDue(e.cfg.Tenancy, inc)
+	e.plan.probe = policy.message == "" && !e.plan.probing && e.plan.probed == "" && e.plan.noVerdict == nil && probeDue(e.cfg.Tenancy, inc)
 	e.plan.from = checkFrom(inc, lastRun)
 	if inc.Status.State == v1alpha1.StateClosed {
 		// Once persisted it leaves this controller's cache (CacheByObject), and the Closed

@@ -1,3 +1,4 @@
+{{- include "incident-provider.requireRecordsNamespace" . }}
 # The controller's own rights: Incidents and IncidentApplies cluster-wide, pods, ConfigMaps and
 # apply kubeconfig Secrets in the checks namespace only, the check pods' read roles (and the
 # RoleBindings that give the tenant one to each tenant namespace's check service account), and reading the

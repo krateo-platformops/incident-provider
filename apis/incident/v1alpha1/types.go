@@ -290,6 +290,9 @@ const (
 	// controller's RoleBindings does not exist or does not deny. Tenant incidents with confined
 	// scripts run nothing until it does.
 	ReasonAdmissionPolicyMissing prv1.ConditionReason = "AdmissionPolicyMissing"
+	// ReasonAdmissionPolicyDrifted: the policy or binding exists but is not the one the chart
+	// rendered (it was edited). Tenant runs wait for it to be put back.
+	ReasonAdmissionPolicyDrifted prv1.ConditionReason = "AdmissionPolicyDrifted"
 )
 
 // TypeReanalysisBudgetExhausted is a condition on the controller's reanalysis requests for stale

@@ -114,6 +114,9 @@ checks:
     # How long a tenant namespace keeps its service account and RoleBinding after its last live
     # incident with confined scripts (the namespace being gone ends it at once). Both come back on demand.
     identityGrace: 24h
+    # Regular expressions (RE2, unanchored) of the namespaces tenants get. apply.recordsNamespace may
+    # match none of them, and neither may be the release, checks or a platform namespace.
+    namespacePatterns: []
   # bash, kubectl and jq. tag defaults to the chart appVersion.
   image:
     repository: ghcr.io/krateo-platformops/incident-provider-check

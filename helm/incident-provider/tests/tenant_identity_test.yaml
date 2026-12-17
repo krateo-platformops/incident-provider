@@ -201,3 +201,46 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: INCIDENT_PROVIDER_TENANT_POLICY, value: incident-provider-tenant-bindings}
+  - it: refuses a records namespace that is the release namespace
+    template: templates/rbac.yaml
+    release: {namespace: krateo-system}
+    set: {apply.recordsNamespace: krateo-system}
+    asserts:
+      - failedTemplate:
+          errorPattern: is the release namespace
+  - it: refuses a records namespace that is the checks namespace
+    template: templates/rbac.yaml
+    set: {apply.recordsNamespace: krateo-incident-checks}
+    asserts:
+      - failedTemplate:
+          errorPattern: is the checks namespace
+  - it: refuses a records namespace that is a platform namespace
+    template: templates/rbac.yaml
+    set:
+      checks.platformNamespaces: [alerts]
+      apply.recordsNamespace: alerts
+    asserts:
+      - failedTemplate:
+          errorPattern: is a platform namespace
+  - it: refuses a records namespace that matches a tenant namespace pattern
+    template: templates/rbac.yaml
+    set:
+      checks.tenant.namespacePatterns: ["^tenant-", "^acme"]
+      apply.recordsNamespace: tenant-records
+    asserts:
+      - failedTemplate:
+          errorPattern: matches the tenant namespace pattern
+  - it: accepts a records namespace that is none of them
+    template: templates/rbac.yaml
+    set:
+      checks.tenant.namespacePatterns: ["^tenant-"]
+    asserts:
+      - hasDocuments: {count: 10}
+  - it: tells the controller the release namespace and the tenant patterns
+    template: templates/deployment.yaml
+    set:
+      checks.tenant.namespacePatterns: ["^tenant-"]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_TENANT_NAMESPACE_PATTERNS, value: '["^tenant-"]'}

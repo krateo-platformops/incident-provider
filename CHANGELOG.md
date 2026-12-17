@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Tenant runs now also fail closed on drift: the controller compares the live admission policy and binding with the
+  fingerprints the chart rendered (`INCIDENT_PROVIDER_TENANT_POLICY_HASH`, `..._BINDING_HASH`) and refuses tenant
+  runs with `ScriptsRefused` reason `AdmissionPolicyDrifted` when they differ. Editing the policy by hand now stops
+  tenant checks until `helm upgrade` puts it back.
+- `apply.recordsNamespace` may not be the release namespace, the checks namespace, a platform namespace or match
+  `checks.tenant.namespacePatterns` (new, default empty): the chart does not render and the controller does not start.
+- The end-to-end test runs on Kubernetes 1.36 (kind 0.32), where MutatingAdmissionPolicy is GA, and covers the apply
+  output path with a real client certificate.
+
 - Tenant incidents' checks are confined to their own namespace by credentials. An incident outside
   `checks.platformNamespaces` runs only `spec.confinedHowToFix`, as a per-namespace service account bound by
   RoleBinding to a namespaced read role (no Secrets). Legacy scripts in a tenant incident are refused

@@ -183,15 +183,21 @@ func scriptBody(t Tenancy, inc *v1alpha1.Incident, s v1alpha1.Script) string {
 	return ""
 }
 
+// policyIssue is what is wrong with the admission policy that confines tenant RoleBindings, if anything.
+type policyIssue struct {
+	reason  prv1.ConditionReason
+	message string
+}
+
 // syncScriptsRefused sets ScriptsRefused True while inc's scripts are refused: they are in the wrong
 // field for the namespace (see refusal), or the admission policy that confines tenant RoleBindings
 // is missing (policyProblem says what is wrong; tenant incidents with confined scripts only). It
 // sets it False once neither holds. An incident that was never refused gets no condition.
-func syncScriptsRefused(t Tenancy, inc *v1alpha1.Incident, policyProblem string, now time.Time) []change {
+func syncScriptsRefused(t Tenancy, inc *v1alpha1.Incident, policy policyIssue, now time.Time) []change {
 	r := refusal(t, inc)
-	if r == nil && policyProblem != "" {
-		r = &refused{v1alpha1.ReasonAdmissionPolicyMissing,
-			"tenant checks do not run: " + policyProblem + "; the controller makes no tenant identity and starts no tenant check until it is back"}
+	if r == nil && policy.message != "" {
+		r = &refused{policy.reason,
+			"tenant checks do not run: " + policy.message + "; the controller makes no tenant identity and starts no tenant check until it is back"}
 	}
 	cur := inc.GetCondition(v1alpha1.TypeScriptsRefused)
 	switch {
