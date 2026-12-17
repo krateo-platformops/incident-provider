@@ -46,6 +46,17 @@ metadata:
   labels:
     {{- include "incident-provider.labels" $ | nindent 4 }}
 ---
+# The tenant check role: the same reads for NAMESPACED resources only, no Secrets, no subresource but
+# a pod's log (get). The controller writes the rules from discovery, like the role above. It is bound
+# only by a RoleBinding, one per tenant namespace, never a ClusterRoleBinding: a tenant check reads
+# its own namespace and no cluster-scoped object. Never `view`, never the cluster reader.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "incident-provider.tenantReaderRole" . }}
+  labels:
+    {{- include "incident-provider.labels" $ | nindent 4 }}
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:

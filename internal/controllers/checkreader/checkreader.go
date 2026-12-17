@@ -30,9 +30,13 @@ var verbs = []string{"get", "list", "watch"}
 // Options configure the refresher.
 type Options struct {
 	// Role is the ClusterRole whose rules it writes. The chart creates it, without rules.
-	Role     string
-	Interval time.Duration
-	Log      logging.Logger
+	Role string
+	// TenantRole is the second ClusterRole it writes, for the tenant check service accounts: the
+	// same reads, but only on namespaced resources, and one subresource: a pod's log. It is bound
+	// only by RoleBinding, so it reads the one namespace of each binding. Empty: not managed.
+	TenantRole string
+	Interval   time.Duration
+	Log        logging.Logger
 }
 
 // Setup adds the refresher to the manager. It runs on the leader, at start and then every
@@ -48,7 +52,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		defer t.Stop()
 		for {
 			if err := r.sync(ctx); err != nil {
-				o.Log.Info("check reader role not refreshed", "role", o.Role, "error", err.Error())
+				o.Log.Info("check reader role not refreshed", "role", o.Role, "tenantRole", o.TenantRole, "error", err.Error())
 			}
 			select {
 			case <-ctx.Done():
@@ -68,8 +72,8 @@ type refresher struct {
 	writer client.Writer
 }
 
-// sync writes the role's rules from discovery when they differ. A group discovery could not read
-// keeps the rules it has, so an unhealthy aggregated API does not take reads away.
+// sync writes the rules of each role from discovery when they differ. A group discovery could not
+// read keeps the rules it has, so an unhealthy aggregated API does not take reads away.
 func (r *refresher) sync(ctx context.Context) error {
 	_, lists, derr := r.disco.ServerGroupsAndResources()
 	var failed []string
@@ -82,14 +86,30 @@ func (r *refresher) sync(ctx context.Context) error {
 			failed = append(failed, gv.Group)
 		}
 	}
+	var errs []error
+	if r.o.Role != "" {
+		errs = append(errs, r.write(ctx, r.o.Role, func(cur []rbacv1.PolicyRule) []rbacv1.PolicyRule {
+			return withKept(Rules(lists), cur, failed)
+		}))
+	}
+	if r.o.TenantRole != "" {
+		errs = append(errs, r.write(ctx, r.o.TenantRole, func(cur []rbacv1.PolicyRule) []rbacv1.PolicyRule {
+			return append(withKept(NamespacedRules(lists), cur, failed), PodLogRule())
+		}))
+	}
+	return errors.Join(errs...)
+}
+
+// write sets the rules of the named role to what rules computes from the current ones.
+func (r *refresher) write(ctx context.Context, name string, rules func([]rbacv1.PolicyRule) []rbacv1.PolicyRule) error {
 	role := &rbacv1.ClusterRole{}
-	if err := r.reader.Get(ctx, client.ObjectKey{Name: r.o.Role}, role); err != nil {
+	if err := r.reader.Get(ctx, client.ObjectKey{Name: name}, role); err != nil {
 		if apierrors.IsNotFound(err) {
-			return fmt.Errorf("ClusterRole %s does not exist", r.o.Role)
+			return fmt.Errorf("ClusterRole %s does not exist", name)
 		}
 		return err
 	}
-	want := withKept(Rules(lists), role.Rules, failed)
+	want := rules(role.Rules)
 	if equality.Semantic.DeepEqual(role.Rules, want) {
 		return nil
 	}
@@ -97,7 +117,7 @@ func (r *refresher) sync(ctx context.Context) error {
 	if err := r.writer.Update(ctx, role); err != nil {
 		return err
 	}
-	r.o.Log.Info("check reader role refreshed", "role", r.o.Role, "groups", len(want))
+	r.o.Log.Info("check reader role refreshed", "role", name, "groups", len(want))
 	return nil
 }
 
@@ -111,6 +131,22 @@ func excluded(name string) bool {
 // group, except the excluded ones and every subresource: a subresource reads past the object
 // (a pod's log, a node's or service's proxy), and kubectl get reads none.
 func Rules(lists []*metav1.APIResourceList) []rbacv1.PolicyRule {
+	return rulesOf(lists, false)
+}
+
+// NamespacedRules is Rules for the resources that live in a namespace only. Bound by RoleBinding it
+// grants reads inside that namespace; no cluster-scoped object is covered, whatever the binding.
+// It carries no subresource: PodLogRule adds the one that is wanted.
+func NamespacedRules(lists []*metav1.APIResourceList) []rbacv1.PolicyRule {
+	return rulesOf(lists, true)
+}
+
+// PodLogRule is the one subresource the tenant role grants: reading a pod's log.
+func PodLogRule() rbacv1.PolicyRule {
+	return rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}}
+}
+
+func rulesOf(lists []*metav1.APIResourceList, namespacedOnly bool) []rbacv1.PolicyRule {
 	byGroup := map[string][]string{}
 	for _, l := range lists {
 		if l == nil {
@@ -121,7 +157,7 @@ func Rules(lists []*metav1.APIResourceList) []rbacv1.PolicyRule {
 			continue
 		}
 		for _, res := range l.APIResources {
-			if strings.Contains(res.Name, "/") || excluded(res.Name) ||
+			if strings.Contains(res.Name, "/") || excluded(res.Name) || namespacedOnly && !res.Namespaced ||
 				!slices.Contains(res.Verbs, "get") && !slices.Contains(res.Verbs, "list") {
 				continue
 			}
@@ -147,6 +183,10 @@ func withKept(want, current []rbacv1.PolicyRule, failed []string) []rbacv1.Polic
 		return slices.ContainsFunc(want, func(r rbacv1.PolicyRule) bool { return r.APIGroups[0] == g })
 	}
 	for _, rule := range current {
+		if !slices.Equal(rule.Verbs, verbs) {
+			// Not a read rule of discovery's: the tenant role's pods/log rule.
+			continue
+		}
 		for _, g := range rule.APIGroups {
 			if discovered(g) || !slices.Contains(failed, g) {
 				continue

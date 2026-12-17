@@ -80,6 +80,15 @@ type ApplyConfig struct {
 
 	// CredentialsNamespace holds the <username>-clientconfig Secrets authn writes at login.
 	CredentialsNamespace string
+
+	// Tenancy says which IncidentApplies are tenants': those in a namespace not in
+	// Tenancy.Platform. A tenant object keeps the exit code and state of its run, and its output
+	// goes to a ConfigMap in RecordsNamespace.
+	Tenancy Tenancy
+
+	// RecordsNamespace is where the output of a tenant IncidentApply's run is kept: a namespace
+	// tenants cannot read. Empty: that output is dropped.
+	RecordsNamespace string
 }
 
 // apiServer is where apply pods send kubectl: the apiserver by IP, since check pods resolve no
@@ -260,6 +269,9 @@ type applyPlan struct {
 	pod *corev1.Pod
 	// expired means the TTL has passed: the IncidentApply goes.
 	expired bool
+	// record is the output of a tenant IncidentApply's run, to write to its platform-namespace
+	// record before the status that names it is persisted.
+	record *string
 }
 
 // applyStart is what an admitted run needs.
@@ -412,6 +424,11 @@ func (e *applyExternal) Update(ctx context.Context, mg resource.Managed) error {
 			return err
 		}
 	}
+	if e.plan.record != nil {
+		if err := e.writeRecord(ctx, ia, *e.plan.record); err != nil {
+			return err
+		}
+	}
 	if e.plan.dirty {
 		// A patch, not an update: the reconcile that created the pod has just written the
 		// object's annotations, and only this controller writes its status.
@@ -431,6 +448,9 @@ func (e *applyExternal) Update(ctx context.Context, mg resource.Managed) error {
 		if err := e.kube.Delete(ctx, ia); resource.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("cannot delete expired incidentapply: %w", err)
 		}
+		if err := e.deleteRecord(ctx, ia); err != nil {
+			return err
+		}
 		e.log.Info("deleted after its TTL", "finishedAt", ia.Status.FinishedAt)
 	}
 	return nil
@@ -445,6 +465,55 @@ func (e *applyExternal) Delete(ctx context.Context, mg resource.Managed) error {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: applyName(ia), Namespace: e.pods.Namespace}}
 	if err := e.kube.Delete(ctx, pod, client.PropagationPolicy("Background")); resource.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("cannot delete apply pod %s: %w", pod.Name, err)
+	}
+	return e.deleteRecord(ctx, ia)
+}
+
+// recordName names the platform-namespace record of a tenant IncidentApply's output. It depends
+// only on the UID, like the apply pod's name.
+func recordName(ia *v1alpha1.IncidentApply) string {
+	return "incident-apply-output-" + strings.ReplaceAll(string(ia.UID), "-", "")
+}
+
+// tenant reports whether ia is a tenant's: its output is not kept on it.
+func (e *applyExternal) tenant(ia *v1alpha1.IncidentApply) bool {
+	return e.cfg.Tenancy.Tenant(ia.Namespace)
+}
+
+// writeRecord keeps the output of a tenant IncidentApply's run in a ConfigMap of the records
+// namespace, which no tenant reads. It is deleted with the IncidentApply (Delete), so it lives
+// exactly as long as the TTL lets the object live.
+func (e *applyExternal) writeRecord(ctx context.Context, ia *v1alpha1.IncidentApply, output string) error {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      recordName(ia),
+			Namespace: e.cfg.RecordsNamespace,
+			Labels:    map[string]string{LabelManagedBy: managedBy, labelApplyUID: string(ia.UID)},
+			Annotations: map[string]string{
+				annotationApplyNamespace: ia.Namespace,
+				annotationApplyName:      ia.Name,
+			},
+		},
+		Data: map[string]string{"output": output},
+	}
+	err := e.kube.Create(ctx, cm)
+	if apierrors.IsAlreadyExists(err) {
+		err = e.kube.Update(ctx, cm)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot write the output record of the apply run: %w", err)
+	}
+	return nil
+}
+
+// deleteRecord removes the output record of a tenant IncidentApply, if any.
+func (e *applyExternal) deleteRecord(ctx context.Context, ia *v1alpha1.IncidentApply) error {
+	if !e.tenant(ia) || e.cfg.RecordsNamespace == "" {
+		return nil
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: recordName(ia), Namespace: e.cfg.RecordsNamespace}}
+	if err := e.kube.Delete(ctx, cm); resource.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("cannot delete the output record %s: %w", cm.Name, err)
 	}
 	return nil
 }
@@ -506,7 +575,15 @@ func (e *applyExternal) end(ia *v1alpha1.IncidentApply, phase v1alpha1.ApplyPhas
 	ia.Status.Phase = phase
 	ia.Status.Message = msg
 	ia.Status.ExitCode = exit
-	ia.Status.Output = output
+	ia.Status.Output, ia.Status.OutputRef = output, ""
+	if output != "" && e.tenant(ia) {
+		// The output of a run with a platform administrator's rights is not for a tenant to read.
+		ia.Status.Output = ""
+		if e.cfg.RecordsNamespace != "" {
+			ia.Status.OutputRef = recordName(ia)
+			e.plan.record = &output
+		}
+	}
 	ia.Status.FinishedAt = ptr.To(metav1.NewTime(at).Rfc3339Copy())
 	e.plan.dirty = true
 	e.plan.finished = true
@@ -576,7 +653,11 @@ func (e *applyExternal) admit(ctx context.Context, ia *v1alpha1.IncidentApply, n
 		}
 		return fmt.Sprintf("incident %s is %s; only an Open incident's apply script runs", name, state), nil, nil
 	}
-	if inc.Status.HowToFix == nil || inc.Status.HowToFix.Apply == "" {
+	if r := refusal(e.cfg.Tenancy, &inc); r != nil {
+		return fmt.Sprintf("incident %s: %s", name, r.message), nil, nil
+	}
+	fix := e.cfg.Tenancy.howToFixOf(&inc)
+	if fix == nil || fix.Apply == "" {
 		return fmt.Sprintf("incident %s has no apply script", name), nil, nil
 	}
 
@@ -599,7 +680,7 @@ func (e *applyExternal) admit(ctx context.Context, ia *v1alpha1.IncidentApply, n
 	if why != "" || err != nil {
 		return why, nil, err
 	}
-	return "", &applyStart{script: inc.Status.HowToFix.Apply, kubeconfig: kubeconfig}, nil
+	return "", &applyStart{script: fix.Apply, kubeconfig: kubeconfig}, nil
 }
 
 // vouched checks that the admission policy writing spec.requestedBy, and its binding, existed

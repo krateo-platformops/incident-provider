@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -146,5 +147,86 @@ func TestAFailedDiscoveryWritesNothing(t *testing.T) {
 	}
 	if diff := cmp.Diff(current, rules(t, c)); diff != "" {
 		t.Errorf("rules changed (-want +got):\n%s", diff)
+	}
+}
+
+func nres(name string, namespaced bool, verbs ...string) metav1.APIResource {
+	r := res(name, verbs...)
+	r.Namespaced = namespaced
+	return r
+}
+
+var scoped = []*metav1.APIResourceList{
+	list("v1", nres("pods", true), nres("pods/log", true, "get"), nres("pods/exec", true, "create", "get"),
+		nres("secrets", true), nres("configmaps", true), nres("nodes", false), nres("namespaces", false),
+		nres("serviceaccounts/token", true, "create")),
+	list("apps/v1", nres("deployments", true)),
+	list("rbac.authorization.k8s.io/v1", nres("clusterroles", false), nres("clusterrolebindings", false), nres("rolebindings", true)),
+	list("external.example.io/v1", nres("secrets", true), nres("vaults", true), nres("clustervaults", false)),
+}
+
+func TestNamespacedRulesGrantNamespacedReadsOnly(t *testing.T) {
+	want := []rbacv1.PolicyRule{
+		rule("", "configmaps", "pods"),
+		rule("apps", "deployments"),
+		rule("external.example.io", "vaults"),
+		rule("rbac.authorization.k8s.io", "rolebindings"),
+	}
+	got := NamespacedRules(scoped)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("rules (-want +got):\n%s", diff)
+	}
+	for _, r := range got {
+		for _, res := range r.Resources {
+			if res == "secrets" || res == "nodes" || res == "clusterroles" || res == "clusterrolebindings" || res == "namespaces" {
+				t.Errorf("the tenant role grants %s", res)
+			}
+		}
+	}
+}
+
+func TestSyncWritesTheTenantRole(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := rbacv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "check-reader"}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "check-reader-ns"}}).Build()
+	log := logging.NewSlogLogger(*slog.New(slog.DiscardHandler))
+	r := &refresher{o: Options{Role: "check-reader", TenantRole: "check-reader-ns", Log: log}, disco: disco{lists: scoped}, reader: c, writer: c}
+	if err := r.sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	role := &rbacv1.ClusterRole{}
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "check-reader-ns"}, role); err != nil {
+		t.Fatal(err)
+	}
+	want := append(NamespacedRules(scoped), rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}})
+	if diff := cmp.Diff(want, role.Rules); diff != "" {
+		t.Errorf("tenant rules (-want +got):\n%s", diff)
+	}
+	// Nothing in the tenant role reaches a subresource but pods/log get.
+	for _, r := range role.Rules {
+		for _, res := range r.Resources {
+			if strings.Contains(res, "/") && !(res == "pods/log" && len(r.Verbs) == 1 && r.Verbs[0] == "get") {
+				t.Errorf("subresource %s granted with %v", res, r.Verbs)
+			}
+		}
+	}
+	// A second pass changes nothing, the pods/log rule included.
+	before := role.ResourceVersion
+	if err := r.sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Get(context.Background(), client.ObjectKey{Name: "check-reader-ns"}, role)
+	if role.ResourceVersion != before {
+		t.Error("an unchanged tenant role was written again")
+	}
+	// The platform role is still the cluster reader.
+	cr := &rbacv1.ClusterRole{}
+	_ = c.Get(context.Background(), client.ObjectKey{Name: "check-reader"}, cr)
+	if diff := cmp.Diff(Rules(scoped), cr.Rules); diff != "" {
+		t.Errorf("platform rules (-want +got):\n%s", diff)
 	}
 }

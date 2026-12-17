@@ -97,6 +97,72 @@ spec:
                   Closed says a human closed the incident, or the writer did because its analysis failed (with
                   the closed-reason annotation). It moves any state to Closed and cannot be unset.
                 type: boolean
+              confinedHowToFix:
+                description: |-
+                  ConfinedHowToFix is the fix of an incident in a tenant namespace (one not in the chart's
+                  checks.platformNamespaces), in the same shape as status.howToFix. The controller runs its
+                  precondition and verify under a service account that can read only the incident's own
+                  namespace, and its apply for a human with the human's own credentials. The writer puts a
+                  tenant incident's scripts here and nowhere else: a tenant incident whose status.howToFix
+                  carries a script is refused (condition ScriptsRefused) and runs nothing. An incident in a
+                  platform namespace that carries scripts here is refused too: nothing confines them there.
+                properties:
+                  apply:
+                    description: Apply is the fix. A human reviews and runs it.
+                    type: string
+                  applyAction:
+                    description: |-
+                      ApplyAction is apply as one Kubernetes API write, when it is one. The portal's Apply sends it
+                      as the clicking user, then sets spec.applied. The controller never sends it.
+                    properties:
+                      apiVersion:
+                        description: APIVersion is the target's v1 or <group>/<version>.
+                        type: string
+                      name:
+                        description: Name is the target's name; for create, the new
+                          object's.
+                        type: string
+                      namespace:
+                        description: Namespace is the target's namespace; empty for
+                          a cluster-scoped object.
+                        type: string
+                      payload:
+                        description: 'Payload is the body: the merge patch, or the
+                          object to create. A delete has none.'
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                      resource:
+                        description: Resource is the target's lowercase plural resource
+                          name.
+                        type: string
+                      verb:
+                        description: Verb is patch (payload is a JSON merge patch),
+                          create (payload is the object) or delete.
+                        enum:
+                        - patch
+                        - create
+                        - delete
+                        type: string
+                    required:
+                    - apiVersion
+                    - name
+                    - resource
+                    - verb
+                    type: object
+                  precondition:
+                    description: |-
+                      Precondition tests whether the incident still holds. It tests the root-cause object, never
+                      the alert's rows.
+                    type: string
+                  rollback:
+                    description: |-
+                      Rollback undoes apply: it restores what apply changed. A human runs it to revert an applied
+                      fix. The controller never runs it, and running it moves no state.
+                    type: string
+                  verify:
+                    description: Verify tests whether the fix worked.
+                    type: string
+                type: object
               prompt:
                 description: Prompt is the root-cause-analysis prompt sent to incident-agent.
                 type: string

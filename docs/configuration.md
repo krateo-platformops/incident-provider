@@ -86,6 +86,9 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.clusterRoles` | `[view]` | cluster roles bound to it besides `incident-provider-check-reader` |
 | `checks.readerRefresh` | `5m` | how often the controller rewrites `incident-provider-check-reader` from discovery |
 | `checks.image.*` | `ghcr.io/krateo-platformops/incident-provider-check`, appVersion | bash, kubectl and jq |
+| `checks.platformNamespaces` | the release namespace | namespaces whose incidents run under the platform identity; everything else is a tenant. Only alert-provider's home namespace until alert-provider has the same list |
+| `checks.tenant.subjectGroupPrefix` | empty | adds Group `<prefix><namespace>` to each tenant RoleBinding |
+| `checks.tenant.identityGrace` | `24h` | how long a tenant namespace keeps its identity after its last live confined incident |
 | `checks.imagePullSecrets`, `resources`, `podSecurityContext`, `nodeSelector`, `tolerations` | | the check pod template |
 | `checks.networkPolicy.enabled` | `true` | the check NetworkPolicy |
 | `checks.networkPolicy.apiServer` | `[]` | `[{cidr, ports}]`; empty looks the apiserver up at every render |
@@ -193,9 +196,44 @@ The portal's lists for a tenant read as the tenant's own token, so they return o
 RoleBinding allows. `TestATenantReadsItsOwnNamespacesIncidentsOnlyEnvtest` asks a real API
 server, as each of two tenants (impersonation), with the rules the chart renders.
 
-The check pods that run a tenant incident's precondition and verify have the read role they
-always had (cluster-wide, read-only; see above). What confines a tenant incident's scripts to its
-namespace is alert-provider, which refuses a script that names another one.
+#### Tenant incident checks are confined by credentials
+
+An incident is a tenant's when its own `metadata.namespace` is not in `checks.platformNamespaces`
+(default: the release namespace). Nothing the incident says about itself decides it.
+
+- A tenant incident runs only the scripts of `spec.confinedHowToFix` (same shape as
+  `status.howToFix`). Its check pods run as the service account `incident-check-ns-<namespace>` (the
+  name is cut and ends in a hash of the namespace when it would exceed 63 characters), in the checks
+  namespace. A RoleBinding `incident-check` in the tenant namespace binds that account to the
+  ClusterRole `incident-provider-check-reader-ns`: reads of namespaced resources, no Secrets, no
+  subresource but a pod's log. A RoleBinding grants inside its namespace only, so the script reads
+  that namespace and no other, and no cluster-scoped object. It is never bound to `view` or to the
+  cluster-wide reader. When `checks.tenant.subjectGroupPrefix` is set, the binding also names the
+  Group `<prefix><namespace>`.
+- The confinement is the credentials. Whatever a script names, the API server answers 403 for
+  anything outside the namespace. A text filter that refuses a script naming another namespace is a
+  courtesy and is not relied on.
+- A tenant incident carrying scripts in `status.howToFix` is refused: condition `ScriptsRefused` says
+  why and nothing runs. A platform incident carrying `spec.confinedHowToFix` is refused too, because
+  no confined identity exists for a platform namespace. A controller older than this feature finds
+  nothing it can run in `spec.confinedHowToFix`, so a rollback fails closed.
+- The controller creates no pod until the service account and RoleBinding exist, and never falls back
+  to the platform identity. It deletes both when the namespace is gone, or has had no live incident
+  with confined scripts for `checks.tenant.identityGrace`.
+- A ValidatingAdmissionPolicy (the chart needs Kubernetes 1.30 and refuses to render below it)
+  lets the controller write only the RoleBinding `incident-check`, naming that ClusterRole, with
+  exactly the namespace's service account (and group, if a prefix is set) as subjects, and never in a
+  platform namespace. The controller holds `bind` on that one role and no other. Residual risk: it
+  also holds `escalate` on the role, to write its rules from discovery, so a compromised controller
+  could widen them; it could already do the same to the cluster-wide reader.
+- Invariant 1: `checks.platformNamespaces` holds nothing but alert-provider's home namespace
+  until alert-provider has the same list. Invariant 2: text a tenant can read (an incident's
+  `lastChecks` output, the `ChecksUnknown` message, an Event, a reanalysis feedback) is produced only
+  by a run under the confined identity. A finished pod of a tenant incident that did not run as its
+  namespace's service account is deleted unread.
+- IncidentApply in a tenant namespace keeps its exit code and state; the run's output goes to the
+  ConfigMap named in `status.outputRef`, in the release namespace, and is deleted with the object.
+  The script runs as the user who asked, with that user's own rights.
 
 ```sh
 kubectl create clusterrolebinding sre-incident-responder --clusterrole=krateo-incident-responder --group=sre

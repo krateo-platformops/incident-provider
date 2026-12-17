@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -61,6 +62,11 @@ func main() {
 	timeout := flag.Duration("timeout", env.Duration(envKey("TIMEOUT"), time.Minute), "The timeout for each reconcile.")
 	checkReaderRole := flag.String("check-reader-role", env.String(envKey("CHECK_READER_ROLE"), ""), "ClusterRole of the check pods whose rules grant reads on every resource but Secrets; empty = not managed.")
 	checkReaderRefresh := flag.Duration("check-reader-refresh", env.Duration(envKey("CHECK_READER_REFRESH"), 5*time.Minute), "How often the check reader role is rewritten from discovery.")
+	platformNamespaces := flag.String("platform-namespaces", env.String(envKey("PLATFORM_NAMESPACES"), ""), "Comma-separated namespaces whose incidents run under the platform check identity; every other namespace is a tenant's and runs only spec.confinedHowToFix, confined. Must hold nothing but alert-provider's own namespace until alert-provider has the same list.")
+	tenantReaderRole := flag.String("tenant-reader-role", env.String(envKey("TENANT_READER_ROLE"), ""), "ClusterRole of the tenant check service accounts: namespaced reads, no Secrets, bound only by RoleBinding; empty = tenant incidents cannot run checks.")
+	tenantGroupPrefix := flag.String("tenant-group-prefix", env.String(envKey("TENANT_GROUP_PREFIX"), ""), "When not empty, the RoleBinding of each tenant namespace also binds the Group <prefix><namespace>.")
+	tenantGrace := flag.Duration("tenant-identity-grace", env.Duration(envKey("TENANT_IDENTITY_GRACE"), 24*time.Hour), "How long a tenant namespace keeps its check service account and RoleBinding after its last live incident with confined scripts.")
+	recordsNamespace := flag.String("records-namespace", env.String(envKey("RECORDS_NAMESPACE"), ""), "Namespace where the output of a tenant IncidentApply's run is kept; empty drops that output.")
 	flag.Parse()
 
 	level := slog.LevelInfo
@@ -83,6 +89,13 @@ func main() {
 		},
 		Timeout: *timeout,
 	}
+	var platform []string
+	for _, ns := range strings.Split(*platformNamespaces, ",") {
+		if ns = strings.TrimSpace(ns); ns != "" {
+			platform = append(platform, ns)
+		}
+	}
+	tenancy := incident.Tenancy{Platform: platform, GroupPrefix: *tenantGroupPrefix, Grace: *tenantGrace}
 	if err := run(log, runOptions{
 		syncPeriod:      *syncPeriod,
 		leaderElection:  *leaderElection,
@@ -90,9 +103,11 @@ func main() {
 		probeAddr:       ":8081",
 		checksNamespace: *checksNamespace,
 		podTemplate:     *checkPodTemplate,
-		checkReader:     checkreader.Options{Role: *checkReaderRole, Interval: *checkReaderRefresh, Log: log},
+		checkReader:     checkreader.Options{Role: *checkReaderRole, TenantRole: *tenantReaderRole, Interval: *checkReaderRefresh, Log: log},
 		incident: incident.Options{
-			Controller: controllerOptions,
+			Controller:    controllerOptions,
+			TenantRole:    *tenantReaderRole,
+			SweepInterval: *checkReaderRefresh,
 			Checks: incident.Config{
 				SettleWindow:   *settleWindow,
 				CheckTimeout:   *checkTimeout,
@@ -100,6 +115,7 @@ func main() {
 				NoVerdictFor:   *noVerdictFor,
 				AlertGoneGrace: *alertGoneGrace,
 				Retention:      *retention,
+				Tenancy:        tenancy,
 			},
 		},
 		apply: incident.ApplyOptions{
@@ -108,6 +124,8 @@ func main() {
 				Timeout:              *applyTimeout,
 				TTL:                  *applyTTL,
 				CredentialsNamespace: *credentialsNamespace,
+				Tenancy:              tenancy,
+				RecordsNamespace:     *recordsNamespace,
 			},
 		},
 	}); err != nil {
@@ -135,6 +153,9 @@ func run(log logging.Logger, o runOptions) error {
 	if o.apply.Applies.CredentialsNamespace == "" {
 		return fmt.Errorf("the credentials namespace is required (--credentials-namespace or %s)", envKey("CREDENTIALS_NAMESPACE"))
 	}
+	if len(o.incident.Checks.Tenancy.Platform) == 0 {
+		return fmt.Errorf("the platform namespaces are required (--platform-namespaces or %s): without them every namespace would be a tenant's", envKey("PLATFORM_NAMESPACES"))
+	}
 	template, err := incident.LoadPodTemplate(o.podTemplate)
 	if err != nil {
 		return err
@@ -159,6 +180,9 @@ func run(log logging.Logger, o runOptions) error {
 		"retention", o.incident.Checks.Retention.String(),
 		"credentials-namespace", o.apply.Applies.CredentialsNamespace,
 		"check-reader-role", o.checkReader.Role,
+		"tenant-reader-role", o.checkReader.TenantRole,
+		"platform-namespaces", strings.Join(o.incident.Checks.Tenancy.Platform, ","),
+		"tenant-group-prefix", o.incident.Checks.Tenancy.GroupPrefix,
 		"leader-election", o.leaderElection)
 
 	cfg, err := ctrl.GetConfig()

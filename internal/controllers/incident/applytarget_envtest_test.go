@@ -97,7 +97,7 @@ var envConfig *rest.Config
 // demo exist. edits change the controller's Config.
 func startEnvtest(t *testing.T, edits ...func(*Config)) (context.Context, client.Client, *switchableDiscovery) {
 	t.Helper()
-	checks := Config{SettleWindow: time.Minute, CheckTimeout: time.Minute}
+	checks := Config{SettleWindow: time.Minute, CheckTimeout: time.Minute, Tenancy: testTenancy}
 	for _, e := range edits {
 		e(&checks)
 	}
@@ -145,7 +145,7 @@ func startEnvtest(t *testing.T, edits ...func(*Config)) (context.Context, client
 			Timeout: 30 * time.Second,
 		},
 		Checks:    checks,
-		Pods:      CheckPods{Namespace: checksNamespace, Template: template, Timeout: time.Minute},
+		Pods:      CheckPods{Namespace: checksNamespace, Template: template, Timeout: time.Minute, Tenancy: testTenancy},
 		Discovery: disc,
 	}
 	if err := Setup(mgr, opts); err != nil {

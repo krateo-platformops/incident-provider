@@ -69,8 +69,20 @@ apply:
 # The check pods: they run the precondition and verify scripts, and the apply script of an
 # IncidentApply.
 checks:
-  # A namespace holding only the check pods and their service account, so the controller's right
-  # to create pods reaches no other service account.
+  # Namespaces whose incidents run under the PLATFORM check identity (the cluster-wide reader
+  # below). The Incident's own metadata.namespace decides, nothing it says about itself: an
+  # incident in any other namespace is a tenant's. It runs only spec.confinedHowToFix, under a
+  # service account that reads its own namespace and nothing else; legacy status.howToFix scripts of a
+  # tenant incident are refused (condition ScriptsRefused), never run.
+  #
+  # INVARIANT: this list must contain nothing but alert-provider's home namespace until
+  # alert-provider has the same list. Empty means the release namespace, which is where
+  # alert-provider runs. A namespace listed here that alert-provider does not treat as its home gets
+  # the cluster-wide reader for its incidents; a tenant namespace listed here is a leak.
+  platformNamespaces: []
+  # A namespace holding only the check pods and their service accounts: the platform one below and
+  # one per tenant namespace (incident-check-ns-<namespace>), so the controller's right to create
+  # pods reaches no service account but those.
   namespace: krateo-incident-checks
   createNamespace: true
   # Deadline of one check run (the pod's activeDeadlineSeconds).
@@ -84,6 +96,18 @@ checks:
   # discovery: get, list and watch on every resource the API server serves except Secrets and
   # subresources, so a resource installed later becomes readable within this interval.
   readerRefresh: 5m
+  # The identity of tenant incidents' checks: one service account per tenant namespace in the checks
+  # namespace, and one RoleBinding "incident-check" in the tenant namespace to the ClusterRole
+  # incident-provider-check-reader-ns (namespaced reads, no Secrets, pods/log get).
+  tenant:
+    # When not empty, the RoleBinding also binds the Group <prefix><namespace>, plain concatenation:
+    # the prefix carries its own separator, "krateo:incident-analysis:" gives
+    # "krateo:incident-analysis:tenant-acme". Empty: the check service account only. The
+    # admission policy allows exactly these subjects.
+    subjectGroupPrefix: ""
+    # How long a tenant namespace keeps its service account and RoleBinding after its last live
+    # incident with confined scripts (the namespace being gone ends it at once). Both come back on demand.
+    identityGrace: 24h
   # bash, kubectl and jq. tag defaults to the chart appVersion.
   image:
     repository: ghcr.io/krateo-platformops/incident-provider-check

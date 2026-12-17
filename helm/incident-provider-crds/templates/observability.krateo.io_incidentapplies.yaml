@@ -161,6 +161,13 @@ spec:
                 description: Output is the end of the run's stdout and stderr, at
                   most 4096 bytes.
                 type: string
+              outputRef:
+                description: |-
+                  OutputRef names the ConfigMap, in the controller's own namespace, that holds the run's output
+                  when the IncidentApply is in a tenant namespace. Such an object keeps the exit code and the
+                  state here and no output: a platform administrator's run may print what a tenant must not
+                  read. The ConfigMap is deleted with the IncidentApply.
+                type: string
               phase:
                 description: Phase is where the run is. It is absent until the controller
                   acts.
