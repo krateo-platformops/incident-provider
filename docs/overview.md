@@ -287,7 +287,7 @@ kubectl uses the requester's kubeconfig. Details: [configuration](./configuratio
 |---|---|
 | `apis/incident/v1alpha1` | the Go types, the source of truth |
 | `helm/incident-provider-crds` | the CRD chart: the CRDs, generated from the Go types, and the `incidentapply-requested-by` admission policy |
-| `helm/incident-provider` | the controller chart: Deployment, RBAC, the checks namespace, the check pod template, the NetworkPolicy, the unbound `krateo-incident-viewer` and `krateo-incident-responder` roles |
+| `helm/incident-provider` | the controller chart: Deployment, RBAC, the checks namespace, the check pod template, the NetworkPolicy, the unbound `krateo-incident-viewer` (aggregated into the tenant reader) and `krateo-incident-responder` roles |
 | `main.go`, `internal/controllers/incident` | the controller: `machine.go` is the state machine, `checkpod.go` the check and apply pods, `incident.go` the Incident's provider-runtime client, `apply.go` the IncidentApply's |
 | `check/Dockerfile` | the check pod image |
 | `examples/incident`, `examples/incidentapply` | a sample Incident and IncidentApply, validated by the unit tests |

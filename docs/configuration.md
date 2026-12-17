@@ -172,9 +172,30 @@ Run apply also needs `patch` on the incident, which the controller checks, and
 the script can do only what the user's own roles allow.
 
 Neither grants `incidents/status`: only the writer and the controller change
-an incident's status. Neither carries aggregation labels. Both carry
-`helm.sh/resource-policy: keep`, so uninstalling the chart leaves them and the
-bindings made to them keep working.
+an incident's status. Both carry `helm.sh/resource-policy: keep`, so
+uninstalling the chart leaves them and the bindings made to them keep working.
+
+### Tenants
+
+An Alert in a tenant namespace opens its Incident in that namespace (alert-provider), and the
+controller moves it through its lifecycle and retires it like any other: it is cluster-wide and
+holds no namespace of its own. A tenant reads its own incidents, and only those:
+
+- `krateo-incident-viewer` carries `rbac.krateo.io/aggregate-to-tenant-reader: "true"`, so its
+  rules fold into the aggregating ClusterRole `krateo-role-tenant-reader`
+  (krateo-capability-roles), which is read-only by design.
+- A tenant receives that role through a RoleBinding in **its own namespace**, never a
+  ClusterRoleBinding, so it lists and gets the incidents and incidentapplies of that namespace and
+  of no other. It cannot close, discard, re-run or run apply: that is the responder, which is not
+  aggregated and not bound to tenants.
+
+The portal's lists for a tenant read as the tenant's own token, so they return only what that
+RoleBinding allows. `TestATenantReadsItsOwnNamespacesIncidentsOnlyEnvtest` asks a real API
+server, as each of two tenants (impersonation), with the rules the chart renders.
+
+The check pods that run a tenant incident's precondition and verify have the read role they
+always had (cluster-wide, read-only; see above). What confines a tenant incident's scripts to its
+namespace is alert-provider, which refuses a script that names another one.
 
 ```sh
 kubectl create clusterrolebinding sre-incident-responder --clusterrole=krateo-incident-responder --group=sre

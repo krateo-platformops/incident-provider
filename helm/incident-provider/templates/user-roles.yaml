@@ -1,5 +1,11 @@
 # Roles for the people who act on incidents through the portal, which calls the apiserver with the
 # clicking user's own token. The chart binds neither: bind them to your groups.
+#
+# The viewer also carries rbac.krateo.io/aggregate-to-tenant-reader, so its rules fold into the
+# aggregating ClusterRole krateo-role-tenant-reader (krateo-capability-roles). A tenant gets that
+# role only through a RoleBinding in its own namespace, never a ClusterRoleBinding, so it reads the
+# incidents of its own namespace and no other. It is read-only, as that role requires; the
+# responder below is not aggregated (it patches and deletes).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -8,6 +14,7 @@ metadata:
     helm.sh/resource-policy: keep
   labels:
     {{- include "incident-provider.labels" . | nindent 4 }}
+    rbac.krateo.io/aggregate-to-tenant-reader: "true"
 rules:
   - apiGroups: ["observability.krateo.io"]
     resources: ["incidents", "incidentapplies"]

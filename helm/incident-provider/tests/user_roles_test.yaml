@@ -1,0 +1,23 @@
+suite: the viewer role aggregates into the tenant reader, the responder does not
+templates:
+  - templates/user-roles.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+tests:
+  - it: labels the viewer for aggregation into the tenant reader
+    documentIndex: 0
+    asserts:
+      - equal: {path: kind, value: ClusterRole}
+      - equal: {path: metadata.name, value: krateo-incident-viewer}
+      - equal: {path: 'metadata.labels["rbac.krateo.io/aggregate-to-tenant-reader"]', value: "true"}
+  - it: keeps the viewer read-only, which the tenant reader requires
+    documentIndex: 0
+    asserts:
+      - equal: {path: 'rules[0].verbs', value: [get, list, watch]}
+      - lengthEqual: {path: rules, count: 1}
+  - it: never aggregates the responder
+    documentIndex: 1
+    asserts:
+      - equal: {path: metadata.name, value: krateo-incident-responder}
+      - notExists: {path: 'metadata.labels["rbac.krateo.io/aggregate-to-tenant-reader"]'}
