@@ -370,7 +370,7 @@ spec:
     precondition: |
       exit 42
     apply: |
-      echo "apply-ran-as: $(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')"
+      echo "apply-ran-as: \$(kubectl auth whoami -o jsonpath='{.status.userInfo.username}')"
 YAML
 need kubectl -n tenant-f patch incident apply-f --subresource=status --type=merge -p '{"status":{"state":"Open"}}'
 # The request is made as alice; the admission policy writes spec.requestedBy from who the API server
