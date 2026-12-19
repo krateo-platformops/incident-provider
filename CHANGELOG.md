@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Third-party images are at their latest stable release, each pinned by version and digest: the Go builder (golang 1.27.5, Debian trixie), the distroless runtime base (static, Debian 13), the check image's alpine (3.25.1) and the end-to-end kind node (Kubernetes 1.37.0).
 - Tenant runs now also fail closed on drift: the controller compares the live admission policy and binding with the
   fingerprints the chart rendered (`INCIDENT_PROVIDER_TENANT_POLICY_HASH`, `..._BINDING_HASH`) and refuses tenant
   runs with `ScriptsRefused` reason `AdmissionPolicyDrifted` when they differ. Editing the policy by hand now stops
