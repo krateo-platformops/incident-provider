@@ -26,7 +26,7 @@ jobs:
         run: |
           docker build -t incident-provider:e2e .
           docker build -t incident-provider-check:e2e check
-      - uses: helm/kind-action@v1.12.0
+      - uses: helm/kind-action@v1.15.2
         with:
           version: v0.32.0
           # 1.36: MutatingAdmissionPolicy (it writes IncidentApply spec.requestedBy) is GA from there;
