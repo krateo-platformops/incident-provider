@@ -75,7 +75,7 @@ func TestChartFingerprintsMatchTheControllers(t *testing.T) {
 
 // The same for the closed-reason policy: what the chart renders and what the controller computes
 // from the live object must agree, or the annotation is never believed. Without writers the chart
-// gives the controller no fingerprints (it believes nothing). Skipped without helm.
+// renders no policy and gives the controller no fingerprints (it believes nothing). Skipped without helm.
 func TestClosedReasonChartFingerprintsMatchTheControllers(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -126,16 +126,19 @@ func TestClosedReasonChartFingerprintsMatchTheControllers(t *testing.T) {
 				}
 			}
 		}
-		pf, bf := PolicyFingerprint(&p), BindingFingerprint(&b)
-		if p.Annotations["observability.krateo.io/spec-hash"] != pf || b.Annotations["observability.krateo.io/spec-hash"] != bf {
-			t.Errorf("writers %q: the annotations differ from the controller's fingerprints (policy %s vs %s, binding %s vs %s)",
-				writers, p.Annotations["observability.krateo.io/spec-hash"], pf, b.Annotations["observability.krateo.io/spec-hash"], bf)
-		}
 		if writers == "" {
+			if p.Name != "" || b.Name != "" {
+				t.Errorf("no writers: the chart renders the policy %q or binding %q; it must render none", p.Name, b.Name)
+			}
 			if envP != "" || envB != "" {
 				t.Errorf("no writers: the deployment gives the fingerprints %q, %q; it must give none", envP, envB)
 			}
 			continue
+		}
+		pf, bf := PolicyFingerprint(&p), BindingFingerprint(&b)
+		if p.Annotations["observability.krateo.io/spec-hash"] != pf || b.Annotations["observability.krateo.io/spec-hash"] != bf {
+			t.Errorf("writers %q: the annotations differ from the controller's fingerprints (policy %s vs %s, binding %s vs %s)",
+				writers, p.Annotations["observability.krateo.io/spec-hash"], pf, b.Annotations["observability.krateo.io/spec-hash"], bf)
 		}
 		if envP != pf || envB != bf {
 			t.Errorf("writers %q: env %s/%s, controller %s/%s", writers, envP, envB, pf, bf)

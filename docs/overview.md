@@ -144,9 +144,9 @@ rights on incidents cannot make a close look like the writer's; they can
 still close an incident, edit anything else, and leave the annotation as it
 is. The controller believes the annotation only when all of these hold:
 
-- `closedReason.writers` is not empty (the chart then gives the controller the
-  fingerprints of the policy and binding it rendered; with no writers it gives
-  none, and nobody may write the annotation);
+- `closedReason.writers` is not empty (the chart then renders the policy and
+  binding and gives the controller their fingerprints; with no writers it
+  renders neither, blocks nothing, and gives none);
 - the policy and its binding exist, the binding denies, and both are what the
   chart rendered (an edited or half-removed policy is as good as none; the
   controller reads them live when it first sees `spec.closed`, nothing cached);

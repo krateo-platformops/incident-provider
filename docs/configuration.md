@@ -93,7 +93,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.tenant.subjectGroupPrefix` | empty | adds Group `<prefix><namespace>` to each tenant RoleBinding |
 | `checks.tenant.namespacePatterns` | empty | regular expressions of the namespaces tenants get; `apply.recordsNamespace` may match none |
 | `checks.tenant.identityGrace` | `24h` | how long a tenant namespace keeps its identity after its last live confined incident |
-| `closedReason.writers` | `[]` | user names that may add, change or remove the annotation `observability.krateo.io/closed-reason` on an Incident (a service account is `system:serviceaccount:<namespace>:<name>`). Empty: nobody may, and `resolution.by` is never `analysis-failed` or `alert-recovered`. See [overview](./overview.md#closed-by-the-writer) |
+| `closedReason.writers` | `[]` | user names that may add, change or remove the annotation `observability.krateo.io/closed-reason` on an Incident (a service account is `system:serviceaccount:<namespace>:<name>`). Empty: no policy is installed, nothing is blocked, and `resolution.by` is never `analysis-failed` or `alert-recovered`: set it to keep `analysis-failed` and to get `alert-recovered`. See [overview](./overview.md#closed-by-the-writer) |
 | `checks.imagePullSecrets`, `resources`, `podSecurityContext`, `nodeSelector`, `tolerations` | | the check pod template |
 | `checks.networkPolicy.enabled` | `true` | the check NetworkPolicy |
 | `checks.networkPolicy.apiServerEgress` | `address` | how the policy names the apiserver: `address`, `port` or `external` |

@@ -201,15 +201,15 @@ An annotation says nothing about who wrote it, and field managers are names a
 client chooses, so anyone who may edit an incident could record a close as
 `analysis-failed` or `alert-recovered`. Now:
 - **A ValidatingAdmissionPolicy** (`<release>-closed-reason`, `failurePolicy:
-  Fail`) lets only `closedReason.writers` add, change or remove the annotation,
+  Fail`, rendered only with writers) lets only `closedReason.writers` add, change or remove the annotation,
   on create, update and every subresource of incidents.
 - **The controller believes the annotation only** with writers configured and
   the live policy and binding equal to the rendered ones (fingerprints, as for
   the tenant policy). Otherwise `resolution.by` is `user`. This closes the
   older `analysis-failed` hole too.
-- **Upgrade:** with `closedReason.writers` empty (the default) the writer's own
-  close patch is refused, because it carries the annotation. List its service
-  account before upgrading, or its closes fail.
+- **Upgrade:** with `closedReason.writers` empty (the default) no policy is
+  installed and nothing is blocked; closes are recorded as `user` until the
+  writer's service account is listed.
 
 ## 2026-12-22 — `resolution.by: alert-recovered`
 

@@ -12,15 +12,17 @@ capabilities:
   majorVersion: 1
   minorVersion: 36
 tests:
-  - it: renders a policy and a denying binding, failing closed, with no writers (nobody may write it)
+  - it: installs no policy and no binding with no writers, so nothing is blocked
     template: templates/closedreason.yaml
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: renders a policy and a denying binding, failing closed, with writers
+    template: templates/closedreason.yaml
+    set:
+      closedReason.writers: ["system:serviceaccount:obs:krateo-alert-provider"]
     asserts:
       - hasDocuments: {count: 2}
       - equal: {path: spec.failurePolicy, value: Fail}
-        documentIndex: 0
-      - equal:
-          path: spec.validations[0].expression
-          value: '!variables.changed || request.userInfo.username in []'
         documentIndex: 0
       - equal: {path: spec.validationActions, value: [Deny]}
         documentIndex: 1
@@ -55,6 +57,8 @@ tests:
         documentIndex: 0
   - it: treats add, change and remove as a change
     template: templates/closedreason.yaml
+    set:
+      closedReason.writers: ["w"]
     asserts:
       - equal:
           path: spec.variables[2].expression
@@ -95,7 +99,7 @@ tests:
             resourceNames: ["incident-provider-tenant-bindings", "incident-provider-closed-reason"]
             verbs: ["get"]
         any: true
-  - it: refuses a writers value that is not a list of names
+  - it: refuses a writers value with an empty name
     template: templates/closedreason.yaml
     set:
       closedReason.writers: [""]

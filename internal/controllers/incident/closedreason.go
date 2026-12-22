@@ -51,7 +51,7 @@ func (g *ClosedReasonGuard) read(ctx context.Context) string {
 		return "no closed-reason policy is configured"
 	}
 	if g.WantPolicyHash == "" || g.WantBindingHash == "" {
-		return "closedReason.writers is empty: nobody may write the annotation"
+		return "closedReason.writers is empty: no policy is installed, so the annotation is not believed"
 	}
 	var p admissionregistrationv1.ValidatingAdmissionPolicy
 	if err := g.reader.Get(ctx, types.NamespacedName{Name: g.Policy}, &p); err != nil {

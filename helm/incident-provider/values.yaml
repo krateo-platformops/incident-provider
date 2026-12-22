@@ -78,8 +78,9 @@ apply:
 # resolution.by analysis-failed or alert-recovered instead of user, and an annotation says nothing about
 # who wrote it, so a ValidatingAdmissionPolicy refuses every other user to add, change or remove it.
 # Each entry is a user name as the apiserver knows it: for a service account
-# "system:serviceaccount:<namespace>:<name>" (alert-provider's own, in its own namespace). Empty: nobody
-# may write the annotation, and the controller never believes it (resolution.by stays user).
+# "system:serviceaccount:<namespace>:<name>" (alert-provider's own, in its own namespace). Empty: no policy
+# is installed, nothing is blocked, and the controller never believes the annotation (resolution.by stays
+# user). Set it to keep analysis-failed and to get alert-recovered.
 closedReason:
   writers: []
 

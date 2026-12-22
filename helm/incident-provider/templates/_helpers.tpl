@@ -141,7 +141,8 @@ that the live object, which the API server defaults, can be fingerprinted field 
 The policy on the closed-reason annotation. The controller records resolution.by analysis-failed or
 alert-recovered when spec.closed comes with observability.krateo.io/closed-reason, and an annotation
 carries no identity, so this policy lets only the users in closedReason.writers add, change or remove
-it, on create, update, patch and every subresource. Nobody else can: with the list empty, nobody may.
+it, on create, update, patch and every subresource. The policy is rendered only with a non-empty list: without
+writers nothing is blocked and the controller believes no annotation.
 The controller trusts the annotation only while the live policy and binding match the fingerprints
 below (internal/controllers/incident/closedreason.go) and the list is not empty.
 Same rule as the tenant policy: the spec is built once, hashed here, and compared by the controller.

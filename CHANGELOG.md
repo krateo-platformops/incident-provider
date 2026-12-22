@@ -4,14 +4,15 @@
 
 ### Before you upgrade
 
-- **The closed-reason annotation now has writers.** `observability.krateo.io/closed-reason` (what makes `status.resolution.by`
-  `analysis-failed` or `alert-recovered`) can be added, changed or removed only by the users in the new value
-  `closedReason.writers`, through a ValidatingAdmissionPolicy the chart renders (`<release>-closed-reason`, `failurePolicy: Fail`).
-  The default is an empty list: **nobody** may write the annotation, so the writer's close (`spec.closed` with the annotation, in
-  one patch) is refused until its user name is listed, for a service account `system:serviceaccount:<namespace>:<name>`.
-  List it in the same upgrade. And the controller believes the annotation only with writers configured and the live policy and
-  binding unedited: otherwise every close is recorded as `user`, `analysis-failed` included (before, it was believed on the
-  field managers alone, which any client can name). The controller's ClusterRole may read the new policy by name.
+- **The closed-reason annotation has writers, and without them it is no longer believed.** `observability.krateo.io/closed-reason`
+  (what makes `status.resolution.by` `analysis-failed` or `alert-recovered`) can be added, changed or removed only by the users
+  in the new value `closedReason.writers`, through a ValidatingAdmissionPolicy and binding the chart renders
+  (`<release>-closed-reason`, `failurePolicy: Fail`). The controller believes the annotation only with writers configured and the
+  live policy and binding unedited; before, it believed it on the field managers alone, which any client can name.
+  **The default is an empty list: no policy is installed, nothing is blocked (the writer's close, `spec.closed` with the annotation
+  in one patch, still goes through), and every close is recorded as `user`, `analysis-failed` included.** Set
+  `closedReason.writers` to keep `analysis-failed` and to get `alert-recovered`: list the writer's user name, for a service
+  account `system:serviceaccount:<namespace>:<name>`. The controller's ClusterRole may read the new policy by name.
 
 - `status.resolution.by` has a new value, `alert-recovered`. alert-provider closes an incident without an analysis whose Alert has been OK
   for a while with `spec.closed` and the annotation `observability.krateo.io/closed-reason: alert-recovered`; the controller records it

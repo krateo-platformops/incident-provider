@@ -10,7 +10,7 @@
 #                              the policy's and not a quirk of the test; and the controller, finding no live
 #                              policy, records the person's close as by user although the annotation says
 #                              analysis-failed; put back, it believes the writer again
-#   no writers                 nobody may write the annotation, the writer included; the controller believes none
+#   no writers                 no policy is installed, nothing is blocked: the writer's close is accepted, recorded by user
 set -uo pipefail
 
 PLATFORM_NS=krateo-system
@@ -171,11 +171,14 @@ need patch "${as_writer[@]}" -- back "{\"metadata\":{\"annotations\":{\"$KEY\":\
 wait_by back alert-recovered
 echo "PASS: the chart put the policy back and the writer's close is believed again"
 
-echo "== no writers: nobody may write the annotation"
+echo "== no writers: no policy, nothing blocked, the controller believes nothing"
 upgrade --set 'closedReason.writers={}'
-nobody() { patch "${as_writer[@]}" -- none "{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}}}"; }
+gone() { ! kubectl get validatingadmissionpolicy incident-provider-closed-reason >/dev/null 2>&1 && ! kubectl get validatingadmissionpolicybinding incident-provider-closed-reason >/dev/null 2>&1; }
+until_ok 60 "the policy and binding to be removed" gone
+echo "PASS: no writers: the chart installs no policy and no binding"
 need create_as "$WRITER" none
-end=$((SECONDS + 120))
-until ! nobody >/dev/null 2>&1; do [ "$SECONDS" -lt "$end" ] || fail "with no writers the writer can still write the annotation"; sleep 3; done
-refused "the writer, with no writers configured" nobody
+none_close() { patch "${as_writer[@]}" -- none "{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}},\"spec\":{\"closed\":true}}"; }
+until_ok 120 "the writer's close to be accepted" none_close
+wait_by none user
+echo "PASS: no writers: the writer's close is accepted and recorded as by user"
 echo "ALL PASS"
