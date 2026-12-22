@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The chart renders on clusters whose apiserver EndpointSlice is not named `kubernetes`. Where the control plane writes an
+  Endpoints object, the slice is a mirrored one named `kubernetes-<random>`; the chart looked it up by name and refused to render
+  with "lists no apiserver address right now". It now takes every slice with the label `kubernetes.io/service-name=kubernetes`.
+- `checks.networkPolicy.apiServerEgress` (`address`, the default and unchanged, `port` or `external`) says how the check
+  NetworkPolicy names the apiserver, for networks where an ipBlock does not select it (a Cilium cluster). `port` needs the new
+  `checks.networkPolicy.apiServerPorts` and is wider than an address; `external` leaves the apiserver to a policy applied outside
+  the chart. See "What the check pods can do" in docs/configuration.md. Nothing changes for an installation that sets neither.
 - Third-party images are at their latest stable release, each pinned by version and digest: the Go builder (golang 1.27.5, Debian trixie), the distroless runtime base (static, Debian 13), the check image's alpine (3.25.1) and the end-to-end kind node (Kubernetes 1.37.0).
 - Tenant runs now also fail closed on drift: the controller compares the live admission policy and binding with the
   fingerprints the chart rendered (`INCIDENT_PROVIDER_TENANT_POLICY_HASH`, `..._BINDING_HASH`) and refuses tenant

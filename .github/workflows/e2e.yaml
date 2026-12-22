@@ -36,5 +36,7 @@ jobs:
       - name: Load the images into kind
         run: |
           kind load docker-image incident-provider:e2e incident-provider-check:e2e --name e2e
+      - name: The check NetworkPolicy finds the apiserver on a real cluster
+        run: hack/e2e-apiserver-lookup.sh
       - name: Tenant checks are confined to their namespace, with a planted control
         run: hack/e2e-tenant-confinement.sh
