@@ -2,6 +2,8 @@
 # kubernetesProvider fakes the cluster, so the lookups answer. On 2026-11-23 a control-plane repair
 # left the EndpointSlice without an address for a moment; the chart rendered a policy without the
 # endpoint, which was applied, and put it back 2.4 s later.
+# A Service's slices are found by their label: where the control plane writes an Endpoints object, the mirroring
+# controller names the apiserver's slice kubernetes-<random>.
 # Ports in the faked objects are floats: the fake cluster cannot copy an integer, and 443.0 prints 443.
 suite: the check NetworkPolicy never loses the apiserver's endpoint to a momentary lookup
 templates:
@@ -30,7 +32,7 @@ tests:
       objects:
         - apiVersion: discovery.k8s.io/v1
           kind: EndpointSlice
-          metadata: {name: kubernetes, namespace: default}
+          metadata: {name: kubernetes, namespace: default, labels: {kubernetes.io/service-name: kubernetes}}
           addressType: IPv4
           ports: [{name: https, port: 443.0, protocol: TCP}]
           endpoints: [{addresses: ["10.156.0.38"], conditions: {ready: true}}]
@@ -48,17 +50,13 @@ tests:
       objects:
         - apiVersion: discovery.k8s.io/v1
           kind: EndpointSlice
-          metadata: {name: kubernetes, namespace: default}
+          metadata: {name: kubernetes, namespace: default, labels: {kubernetes.io/service-name: kubernetes}}
           addressType: IPv4
           ports: [{name: https, port: 443.0, protocol: TCP}]
           endpoints: []
     asserts:
       - failedTemplate:
-          errorPattern: "lists no apiserver address right now"
-  - it: refuses to render while there is no EndpointSlice
-    asserts:
-      - failedTemplate:
-          errorPattern: "lists no apiserver address right now"
+          errorPattern: "no EndpointSlice of the Service kubernetes in namespace default"
   - it: doesn't look anything up when the address is set
     set:
       checks.networkPolicy.apiServer: [{cidr: 10.0.0.1/32, ports: [443]}]
@@ -75,3 +73,112 @@ tests:
     asserts:
       - containsDocument: {kind: NetworkPolicy, apiVersion: networking.k8s.io/v1, any: true}
         not: true
+  - it: finds a mirrored slice by its label, whatever its name, and leaves another Service's slice out
+    kubernetesProvider:
+      objects:
+        - apiVersion: discovery.k8s.io/v1
+          kind: EndpointSlice
+          metadata: {name: kubernetes-x7k2p, namespace: default, labels: {kubernetes.io/service-name: kubernetes}}
+          addressType: IPv4
+          ports: [{name: https, port: 6443.0, protocol: TCP}]
+          endpoints: [{addresses: ["10.3.0.7"], conditions: {ready: true}}]
+        - apiVersion: discovery.k8s.io/v1
+          kind: EndpointSlice
+          metadata: {name: kubernetes-dashboard-abcde, namespace: default, labels: {kubernetes.io/service-name: kubernetes-dashboard}}
+          addressType: IPv4
+          ports: [{name: https, port: 8443.0, protocol: TCP}]
+          endpoints: [{addresses: ["10.9.9.9"], conditions: {ready: true}}]
+        - apiVersion: discovery.k8s.io/v1
+          kind: EndpointSlice
+          metadata: {name: no-labels, namespace: default}
+          addressType: IPv4
+          ports: [{name: https, port: 8443.0, protocol: TCP}]
+          endpoints: [{addresses: ["10.8.8.8"], conditions: {ready: true}}]
+    documentSelector: {path: kind, value: NetworkPolicy}
+    asserts:
+      - equal:
+          path: spec.egress
+          value:
+            - to: [{ipBlock: {cidr: 34.118.224.1/32}}]
+              ports: [{protocol: TCP, port: 443}]
+            - to: [{ipBlock: {cidr: 10.3.0.7/32}}]
+              ports: [{protocol: TCP, port: 6443}]
+  - it: takes every slice of the Service, each with its own ports
+    kubernetesProvider:
+      objects:
+        - apiVersion: discovery.k8s.io/v1
+          kind: EndpointSlice
+          metadata: {name: kubernetes-aaaaa, namespace: default, labels: {kubernetes.io/service-name: kubernetes}}
+          addressType: IPv4
+          ports: [{name: https, port: 6443.0, protocol: TCP}]
+          endpoints: [{addresses: ["10.3.0.7"]}, {addresses: ["10.3.0.8"]}]
+        - apiVersion: discovery.k8s.io/v1
+          kind: EndpointSlice
+          metadata: {name: kubernetes-bbbbb, namespace: default, labels: {kubernetes.io/service-name: kubernetes}}
+          addressType: IPv6
+          ports: [{name: https, port: 7443.0, protocol: TCP}]
+          endpoints: [{addresses: ["fd00::7"]}]
+    documentSelector: {path: kind, value: NetworkPolicy}
+    asserts:
+      - lengthEqual: {path: spec.egress, count: 4}
+      - contains:
+          path: spec.egress
+          content: {to: [{ipBlock: {cidr: 10.3.0.8/32}}], ports: [{protocol: TCP, port: 6443}]}
+      - contains:
+          path: spec.egress
+          content: {to: [{ipBlock: {cidr: "fd00::7/128"}}], ports: [{protocol: TCP, port: 7443}]}
+  # The faked cluster cannot list a kind it holds no object of, so "no slice at all" is this case, with another Service's slice.
+  - it: refuses when the Service has no slice, only another Service has one
+    kubernetesProvider:
+      objects:
+        - apiVersion: discovery.k8s.io/v1
+          kind: EndpointSlice
+          metadata: {name: kubernetes-dashboard-abcde, namespace: default, labels: {kubernetes.io/service-name: kubernetes-dashboard}}
+          addressType: IPv4
+          ports: [{name: https, port: 8443.0, protocol: TCP}]
+          endpoints: [{addresses: ["10.9.9.9"], conditions: {ready: true}}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "no EndpointSlice of the Service kubernetes in namespace default"
+  # The cluster answers the Service and no slice in all of these: address mode would refuse, so they also prove that
+  # port and external look nothing up.
+  - it: names the apiserver by its port alone in port mode
+    set:
+      checks.networkPolicy.apiServerEgress: port
+      checks.networkPolicy.apiServerPorts: [6443]
+    documentSelector: {path: kind, value: NetworkPolicy}
+    asserts:
+      - equal:
+          path: spec.egress
+          value:
+            - ports: [{protocol: TCP, port: 6443}]
+      - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
+  - it: allows no egress of its own in external mode
+    set:
+      checks.networkPolicy.apiServerEgress: external
+    documentSelector: {path: kind, value: NetworkPolicy}
+    asserts:
+      - equal: {path: spec.egress, value: []}
+      - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
+  - it: refuses port mode without a port
+    set:
+      checks.networkPolicy.apiServerEgress: port
+    asserts:
+      - failedTemplate: {errorPattern: "apiServerPorts is empty"}
+  - it: refuses 443 in port mode
+    set:
+      checks.networkPolicy.apiServerEgress: port
+      checks.networkPolicy.apiServerPorts: [6443, 443]
+    asserts:
+      - failedTemplate: {errorPattern: "lists 443"}
+  - it: refuses ports outside port mode
+    set:
+      checks.networkPolicy.apiServerPorts: [6443]
+    asserts:
+      - failedTemplate: {errorPattern: "apiServerPorts is only for"}
+  - it: refuses an address outside address mode
+    set:
+      checks.networkPolicy.apiServerEgress: external
+      checks.networkPolicy.apiServer: [{cidr: 10.0.0.1/32, ports: [443]}]
+    asserts:
+      - failedTemplate: {errorPattern: "apiServer is only for"}

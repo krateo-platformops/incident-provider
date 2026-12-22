@@ -93,7 +93,9 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.tenant.identityGrace` | `24h` | how long a tenant namespace keeps its identity after its last live confined incident |
 | `checks.imagePullSecrets`, `resources`, `podSecurityContext`, `nodeSelector`, `tolerations` | | the check pod template |
 | `checks.networkPolicy.enabled` | `true` | the check NetworkPolicy |
-| `checks.networkPolicy.apiServer` | `[]` | `[{cidr, ports}]`; empty looks the apiserver up at every render |
+| `checks.networkPolicy.apiServerEgress` | `address` | how the policy names the apiserver: `address`, `port` or `external` |
+| `checks.networkPolicy.apiServer` | `[]` | `address` only: `[{cidr, ports}]`; empty looks the apiserver up at every render |
+| `checks.networkPolicy.apiServerPorts` | `[]` | `port` only, and required there: the apiserver's own port; 443 is refused |
 
 ## What the check pods can do
 
@@ -107,20 +109,45 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   Subresources stay out because they read past the object: a node's, pod's or
   service's `proxy` reaches endpoints other than the apiserver. Nothing grants
   writes.
-- **Reach:** the apiserver, by IP, and nothing else; no ingress. kubectl
+- **Reach:** the apiserver and nothing else; no ingress. kubectl
   finds it from `KUBERNETES_SERVICE_HOST`, so the pods need no DNS, and they
   get none: the controller sets `dnsPolicy: None` with `127.0.0.1` as the only
   nameserver, since a lookup that reaches cluster DNS is forwarded outside and
-  would carry data out. With `checks.networkPolicy.apiServer` empty, the chart
-  looks up the `kubernetes` Service and its EndpointSlice at every render and
-  allows their addresses and ports. A render without cluster access
-  (`helm template`) finds neither: the policy then allows no egress, and the
-  install notes say so. When the Service answers and the slice lists no address
-  (the apiserver is not registered for a moment, in a control-plane repair), the
-  render is refused and the live policy stays as it is until the next one.
-  Cilium does not match node addresses with an ipBlock by default; where the
-  apiserver runs on the nodes, allow it with a CiliumNetworkPolicy
-  (`toEntities: [kube-apiserver]`).
+  would carry data out. `checks.networkPolicy.apiServerEgress` says how the
+  policy names the apiserver:
+  - `address` (default): by IP. With `checks.networkPolicy.apiServer` empty, the
+    chart looks up the `kubernetes` Service and its EndpointSlices at every
+    render and allows their addresses and ports. The slices are found by the label
+    `kubernetes.io/service-name=kubernetes`, because their name differs between
+    clusters. A render without cluster access (`helm template`) finds nothing: the
+    policy then allows no egress, and the install notes say so. When the Service
+    answers and no slice lists an address (the apiserver is not registered for a
+    moment, in a control-plane repair), the render is refused and the live policy
+    stays as it is until the next one.
+  - `external`: not at all. The policy allows no egress, and a policy you apply
+    yourself opens the apiserver, because policies add up. This is the exact form on
+    a Cilium cluster, where an ipBlock does not select the apiserver when its
+    address is a node's:
+
+    ```yaml
+    apiVersion: cilium.io/v2
+    kind: CiliumNetworkPolicy
+    metadata:
+      name: incident-checks-apiserver
+      namespace: krateo-incident-checks   # checks.namespace
+    spec:
+      endpointSelector:
+        matchLabels:
+          app.kubernetes.io/component: incident-check
+      egress:
+        - toEntities: [kube-apiserver]
+    ```
+
+  - `port`: by its port alone, `checks.networkPolicy.apiServerPorts`, with no
+    address. It works on every network, and it is **wider**: a check can then reach any
+    host on that port, so a script could send what it reads to one. Use it only
+    where `address` has no effect and `external` is not possible.
+
   **The fence needs a cluster that enforces NetworkPolicy.** On a cluster
   without a policy engine (on GKE: no Dataplane V2 and no Calico network policy;
   only kube-proxy and netd running) the NetworkPolicy object exists but does

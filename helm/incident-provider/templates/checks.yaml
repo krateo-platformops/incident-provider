@@ -73,8 +73,26 @@ subjects:
     namespace: {{ $.Values.checks.namespace }}
 {{- if .Values.checks.networkPolicy.enabled }}
 {{- $np := .Values.checks.networkPolicy }}
+{{- $mode := $np.apiServerEgress | default "address" }}
 {{- $apiServer := $np.apiServer }}
-{{- if not $apiServer }}
+{{- /* How the policy names the apiserver, an explicit choice (values.yaml): `address` by IP, `port` by its port alone,
+     `external` not at all. Only `address` looks anything up. A key that the chosen mode would ignore is refused. */}}
+{{- if eq $mode "port" }}
+{{- if not $np.apiServerPorts }}
+{{- fail "checks.networkPolicy.apiServerEgress is port and checks.networkPolicy.apiServerPorts is empty: list the apiserver's own port, a rule without ports would allow everything" }}
+{{- end }}
+{{- range $np.apiServerPorts }}
+{{- if eq (int .) 443 }}
+{{- fail "checks.networkPolicy.apiServerPorts lists 443 with checks.networkPolicy.apiServerEgress port: a port without an address would open every HTTPS destination to the checks. List the apiserver's own port, or use apiServerEgress external" }}
+{{- end }}
+{{- end }}
+{{- else if $np.apiServerPorts }}
+{{- fail (printf "checks.networkPolicy.apiServerPorts is only for checks.networkPolicy.apiServerEgress port, and it is %s: in address mode each entry of checks.networkPolicy.apiServer carries its ports" $mode) }}
+{{- end }}
+{{- if and (ne $mode "address") $apiServer }}
+{{- fail (printf "checks.networkPolicy.apiServer is only for checks.networkPolicy.apiServerEgress address, and it is %s" $mode) }}
+{{- end }}
+{{- if and (eq $mode "address") (not $apiServer) }}
 {{- $service := lookup "v1" "Service" "default" "kubernetes" }}
 {{- with $service }}
 {{- $ports := list }}
@@ -83,8 +101,11 @@ subjects:
 {{- $apiServer = append $apiServer (dict "cidr" (printf "%s/%s" . (ternary "128" "32" (contains ":" .))) "ports" $ports) }}
 {{- end }}
 {{- end }}
+{{- /* A Service's slices are found by their label, never by name: the apiserver names its own slice `kubernetes`, but where the
+     control plane writes an Endpoints object instead, the mirroring controller names it kubernetes-<random>. There can be several. */}}
 {{- $endpoints := list }}
-{{- with (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes") }}
+{{- range (lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "").items }}
+{{- if eq (get (.metadata.labels | default dict) "kubernetes.io/service-name") "kubernetes" }}
 {{- $ports := list }}
 {{- range .ports }}{{ $ports = append $ports .port }}{{ end }}
 {{- range .endpoints }}
@@ -93,18 +114,19 @@ subjects:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- end }}
 {{- /* The Service answered, so this render has a cluster; no endpoint address then means a moment in which
      the apiserver is not registered (a control-plane repair), not a cluster without one. Rendering on
      would narrow the live policy and cut the checks off, then widen it again: refuse, so the release
      keeps the policy it has and the next reconcile renders it whole. */}}
 {{- if and $service (not $endpoints) }}
-{{- fail "the kubernetes EndpointSlice in namespace default lists no apiserver address right now (a control-plane repair or restart): refusing to render a check NetworkPolicy without it. It clears by itself; to not depend on the lookup, set checks.networkPolicy.apiServer." }}
+{{- fail "no EndpointSlice of the Service kubernetes in namespace default (label kubernetes.io/service-name=kubernetes) lists an apiserver address: refusing to render a check NetworkPolicy without it. During a control-plane repair the next render finds it again. If it stays, set checks.networkPolicy.apiServer, or name the apiserver another way with checks.networkPolicy.apiServerEgress." }}
 {{- end }}
 {{- $apiServer = concat $apiServer $endpoints }}
 {{- end }}
 ---
-# Check pods reach the apiserver, by IP, and nothing else; they accept no traffic. No DNS: the
-# controller points their resolver at nothing.
+# Check pods reach the apiserver and nothing else; they accept no traffic. No DNS: the controller
+# points their resolver at nothing. checks.networkPolicy.apiServerEgress says how it is named here.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -119,7 +141,14 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- if not $apiServer }}
+  {{- if eq $mode "port" }}
+  egress:
+    - ports:
+        {{- range $np.apiServerPorts }}
+        - protocol: TCP
+          port: {{ int . }}
+        {{- end }}
+  {{- else if not $apiServer }}
   egress: []
   {{- else }}
   egress:
