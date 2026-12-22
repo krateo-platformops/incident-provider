@@ -14,6 +14,14 @@
   `closedReason.writers` to keep `analysis-failed` and to get `alert-recovered`: list the writer's user name, for a service
   account `system:serviceaccount:<namespace>:<name>`. The controller's ClusterRole may read the new policy by name.
 
+- **The closed-reason annotation exists only together with the close.** The policy lets a configured writer add or change it only in the
+  request that turns `spec.closed` from false to true, never on its own and never after the close; a close of an incident that already
+  carries it is refused (a writer removes it first); and an incident closed with it is reopened only in a request that removes it, which
+  only the writers may do. So annotation plus `spec.closed` always means a writer closed it, whatever field manager anyone used: the
+  controller still reads managedFields, but a person who closes with the writer's manager name could be recorded as the writer's only
+  where the annotation was already there on its own, and the policy now forbids that state. alert-provider closes (recovered, failed
+  analysis, superseded) with one patch that sets both, so nothing changes for it. An incident that holds the annotation without a close
+  from before this version must have it removed by a writer before it can be closed.
 - **The closed-reason policy also refuses a Critical incident's `alert-recovered` close, for the writers too.** With
   `closedReason.writers` set, the policy refuses to set the annotation to `alert-recovered`, or to turn on `spec.closed` while it is
   there, unless `status.severity` and the label `observability.krateo.io/severity` are both High, Medium or Low. Critical, an

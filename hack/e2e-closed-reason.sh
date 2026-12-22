@@ -10,6 +10,10 @@
 #                              the policy's and not a quirk of the test; and the controller, finding no live
 #                              policy, records the person's close as by user although the annotation says
 #                              analysis-failed; put back, it believes the writer again
+#   only with the close        the annotation can be set only in the request that turns spec.closed on (even the writer is
+#                              refused on its own, after the close, and a person is refused to reopen); a person closing with the
+#                              writer's own field manager name is recorded as user; old objects that carry the annotation cannot
+#                              be closed with it until a writer removes it
 #   Critical                   even the writer is refused an alert-recovered close of an incident whose status.severity or
 #                              severity label is Critical, unknown or missing; the same patch on a Medium one is accepted
 #                              (PLANTED CONTROL), and analysis-failed on a Critical one is accepted
@@ -82,6 +86,13 @@ refused_severity() {
   case "$out" in *"never closed by alert-recovered"*) ;; *) fail "$what: refused, but not by the severity rule: $out";; esac
   echo "PASS: $what is refused"
 }
+# refused_with <text> <message> <command...>: the command must fail, and the policy's message must contain text.
+refused_with() {
+  local text=$1 what=$2; shift 2
+  local out; out="$("$@" 2>&1)" && fail "$what: not refused"
+  case "$out" in *"$text"*) ;; *) fail "$what: refused, but not with \"$text\": $out";; esac
+  echo "PASS: $what is refused"
+}
 # refused <message> <command...>: the command must fail, naming the policy.
 refused() {
   local what=$1; shift
@@ -93,7 +104,8 @@ patch() { # patch <user args...> -- <incident> <json>
   local u=(); while [ "$1" != -- ]; do u+=("$1"); shift; done; shift
   # One field manager per user, as separate clients have: the controller tells the writer's close from a person's by who owns spec.closed
   # (kubectl's default manager name is the same for everybody).
-  kubectl "${u[@]}" --field-manager "fm-${u[1]}" -n "$NS" patch incident "$1" --type=merge -p "$2"
+  # FM overrides it: a person who uses the writer's own manager name (a client chooses its name).
+  kubectl "${u[@]}" --field-manager "${FM:-fm-${u[1]}}" -n "$NS" patch incident "$1" --type=merge -p "$2"
 }
 
 echo "== fixtures: a namespace, and edit rights on incidents for the writer and for a person"
@@ -164,7 +176,6 @@ closed_recovered="{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}}
 closed_failed="{\"metadata\":{\"annotations\":{\"$KEY\":\"analysis-failed\"}},\"spec\":{\"closed\":true}}"
 LABEL_SEV=Critical STATUS_SEV=Critical; need create_as "$WRITER" crit
 refused_severity "the writer closing a Critical incident as alert-recovered" patch "${as_writer[@]}" -- crit "$closed_recovered"
-refused_severity "the writer setting alert-recovered on a Critical incident" patch "${as_writer[@]}" -- crit "{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}}}"
 LABEL_SEV=Medium STATUS_SEV=Critical; need create_as "$WRITER" crit-status
 refused_severity "the writer closing an incident whose status.severity is Critical (label Medium)" patch "${as_writer[@]}" -- crit-status "$closed_recovered"
 LABEL_SEV=Critical STATUS_SEV=Medium; need create_as "$WRITER" crit-label
@@ -185,15 +196,24 @@ wait_by low-high alert-recovered
 echo "PASS: planted control: the same patch on an incident that is High and Low is accepted and believed"
 LABEL_SEV=Medium STATUS_SEV=Medium
 
-echo "== a person against the writer's annotation"
+echo "== the annotation only with the close, and a field manager name is no identity"
+only_ann="{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}}}"
+need create_as "$WRITER" lone
+refused_with "only in the request that closes the incident" "the writer setting the annotation on its own" patch "${as_writer[@]}" -- lone "$only_ann"
+[ "$(reason lone)" = "" ] || fail "the writer's lone annotation landed: $(reason lone)"
 need create_as "$WRITER" annotated
-need patch "${as_writer[@]}" -- annotated "{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}}}"
+need patch "${as_writer[@]}" -- annotated "$closed_recovered"
+wait_by annotated alert-recovered
+echo "PASS: the writer closes with the annotation in one patch: alert-recovered"
+refused_with "only in the request that closes the incident" "the writer changing the annotation after the close" patch "${as_writer[@]}" -- annotated "{\"metadata\":{\"annotations\":{\"$KEY\":\"analysis-failed\"}}}"
 refused "a person changing the annotation" patch "${as_person[@]}" -- annotated "{\"metadata\":{\"annotations\":{\"$KEY\":\"analysis-failed\"}}}"
 refused "a person removing the annotation" patch "${as_person[@]}" -- annotated "{\"metadata\":{\"annotations\":{\"$KEY\":null}}}"
+refused_with "is reopened only in a request that also removes" "a person reopening an incident the writer closed" patch "${as_person[@]}" -- annotated '{"spec":{"closed":false}}'
 [ "$(reason annotated)" = "alert-recovered" ] || fail "the writer's annotation changed: $(reason annotated)"
-need patch "${as_person[@]}" -- annotated '{"spec":{"closed":true}}'
-wait_by annotated user
-echo "PASS: a person closing an incident the writer annotated is by user, the annotation untouched"
+need create_as person-with-edit-rights trick
+FM="fm-$WRITER" need patch "${as_person[@]}" -- trick '{"spec":{"closed":true}}'
+wait_by trick user
+echo "PASS: a person closing with the writer's own field manager name is recorded as user: the annotation never exists without the writer's close"
 
 echo "== PLANTED CONTROL: the policy deleted, the refused writes succeed, and the controller believes nothing"
 need kubectl delete validatingadmissionpolicybinding incident-provider-closed-reason
@@ -201,6 +221,10 @@ open_now() { patch "${as_person[@]}" -- open1 "{\"metadata\":{\"annotations\":{\
 need create_as person-with-edit-rights open1
 until_ok 120 "the policy's removal to take effect (a person can write the annotation)" open_now
 echo "PASS: planted control: without the policy the person writes the annotation, so the refusals above are the policy's"
+need create_as "$WRITER" legacy
+need patch "${as_writer[@]}" -- legacy "$only_ann"
+[ "$(reason legacy)" = "alert-recovered" ] || fail "without the policy the writer's lone annotation did not land"
+echo "PASS: planted control: without the policy the writer's lone annotation lands (the state the policy now makes impossible), so the refusal of it above is the policy's"
 need patch "${as_person[@]}" -- open1 '{"spec":{"closed":true}}'
 wait_by open1 user
 echo "PASS: no live policy: a close with the annotation analysis-failed in the same write is recorded as by user"
@@ -217,6 +241,17 @@ need create_as "$WRITER" back
 need patch "${as_writer[@]}" -- back "{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}},\"spec\":{\"closed\":true}}"
 wait_by back alert-recovered
 echo "PASS: the chart put the policy back and the writer's close is believed again"
+
+echo "== an incident that carries the annotation from before (it cannot arise now; this covers old objects)"
+as_person_with_writer_manager() { FM="fm-$WRITER" patch "${as_person[@]}" -- "$1" "$2"; }
+refused_with "already carries the annotation" "a person closing it, with the writer's field manager name" as_person_with_writer_manager legacy '{"spec":{"closed":true}}'
+refused_with "already carries the annotation" "the writer closing it without changing the annotation" patch "${as_writer[@]}" -- legacy '{"spec":{"closed":true}}'
+[ "$(by legacy)" = "" ] || fail "the refused close of the old incident landed"
+need patch "${as_writer[@]}" -- legacy "{\"metadata\":{\"annotations\":{\"$KEY\":null}}}"
+echo "PASS: a writer removes the old annotation on its own"
+need as_person_with_writer_manager legacy '{"spec":{"closed":true}}'
+wait_by legacy user
+echo "PASS: without the annotation a person's close, even with the writer's manager name, is by user"
 
 echo "== no writers: no policy, nothing blocked, the controller believes nothing"
 upgrade --set 'closedReason.writers={}'

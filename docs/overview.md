@@ -157,6 +157,12 @@ is. The controller believes the annotation only when all of these hold:
   the reconcile fails and is retried. A policy that differs from this chart's
   fingerprints (an upgrade changing the writers, the old pod still running) holds
   an annotated close for up to five minutes before it is recorded as `user`;
+- the annotation exists only together with the close: the policy lets a writer add or
+  change it only in the request that turns `spec.closed` from false to true (never on
+  its own, never after the close), refuses to close an incident that already carries
+  it, and refuses to reopen a closed one unless the same request removes it (only
+  writers may). Annotation plus `spec.closed` therefore means a writer closed it;
+  a field-manager name is chosen by the client and decides nothing here;
 - the field managers that own `spec.closed` in `metadata.managedFields` all own
   the annotation too, so a person's Close of an incident the writer annotated
   in the meantime stays `user`. The apiserver gives a field to the manager of

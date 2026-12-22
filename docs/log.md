@@ -207,6 +207,10 @@ An independent review found two faults in the closed-reason change.
 - **"A Critical incident never closes by itself" was checked only in alert-provider.** The policy now refuses the
   `alert-recovered` close of an incident unless `status.severity` and the label `observability.krateo.io/severity`
   are both High, Medium or Low, for the writers too.
+- **A person could look like the writer.** The controller tells who closed an incident by the field managers that own `spec.closed`
+  and the annotation, and a client chooses its manager name: with the writer's name a person closing an incident the writer had
+  annotated on its own is recorded as the writer's. The policy now lets the annotation exist only in the request that closes
+  (by a writer), so that state cannot arise; old objects that hold it are refused a close until a writer removes it.
 - Tests: planted faults for both in the unit tests (unreadable policy, held then user, control believed), a chart
   test for the rendered CEL and the end-to-end script (Critical, unknown, missing severity refused; the same patch on a
   Medium incident accepted, and `analysis-failed` on a Critical one accepted).

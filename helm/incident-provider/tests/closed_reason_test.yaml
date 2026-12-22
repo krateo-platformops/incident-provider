@@ -22,7 +22,9 @@ tests:
       closedReason.writers: ["system:serviceaccount:obs:krateo-alert-provider"]
     asserts:
       - hasDocuments: {count: 2}
-      - equal: {path: spec.failurePolicy, value: Fail}
+      - equal:
+          path: spec.failurePolicy
+          value: Fail
         documentIndex: 0
       - equal: {path: spec.validationActions, value: [Deny]}
         documentIndex: 1
@@ -42,9 +44,13 @@ tests:
               resources: ["incidents", "incidents/*"]
               scope: "*"
         documentIndex: 0
-      - equal: {path: spec.matchConstraints.matchPolicy, value: Equivalent}
+      - equal:
+          path: spec.matchConstraints.matchPolicy
+          value: Equivalent
         documentIndex: 0
-      - equal: {path: spec.matchConditions, value: []}
+      - equal:
+          path: spec.matchConditions
+          value: []
         documentIndex: 0
   - it: lets exactly the listed writers through
     template: templates/closedreason.yaml
@@ -86,10 +92,45 @@ tests:
           value: "variables.newHas && object.metadata.annotations[\"observability.krateo.io/closed-reason\"] == 'alert-recovered' && (variables.changed || (has(object.spec) && has(object.spec.closed) && object.spec.closed && !variables.oldClosed))"
         documentIndex: 0
       - equal:
-          path: spec.validations[1].expression
+          path: spec.validations[4].expression
           value: "!variables.recovering || variables.sevKnownBelowCritical"
         documentIndex: 0
-      - matchRegex: {path: spec.validations[1].message, pattern: "never closed by alert-recovered"}
+      - matchRegex:
+          path: "spec.validations[4].message"
+          pattern: "never closed by alert-recovered"
+        documentIndex: 0
+  - it: lets the annotation exist only together with the close
+    template: templates/closedreason.yaml
+    set:
+      closedReason.writers: ["w"]
+    asserts:
+      - equal:
+          path: "spec.variables[8].expression"
+          value: "has(object.spec) && has(object.spec.closed) && object.spec.closed"
+        documentIndex: 0
+      - equal:
+          path: "spec.variables[9].expression"
+          value: "variables.newClosed && !variables.oldClosed"
+        documentIndex: 0
+      - equal:
+          path: "spec.variables[10].expression"
+          value: "!variables.newClosed && variables.oldClosed"
+        documentIndex: 0
+      - equal:
+          path: "spec.validations[1].expression"
+          value: "!variables.newHas || !variables.changed || variables.closing"
+        documentIndex: 0
+      - equal:
+          path: "spec.validations[2].expression"
+          value: "!(variables.closing && variables.newHas && !variables.changed)"
+        documentIndex: 0
+      - equal:
+          path: "spec.validations[3].expression"
+          value: "!(variables.reopening && variables.newHas)"
+        documentIndex: 0
+      - matchRegex:
+          path: "spec.validations[1].message"
+          pattern: "only in the request that closes the incident"
         documentIndex: 0
   - it: gives the controller no fingerprints without writers, so it believes nothing
     template: templates/deployment.yaml

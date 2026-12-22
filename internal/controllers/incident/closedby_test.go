@@ -79,6 +79,14 @@ func TestClosedBy(t *testing.T) {
 		{name: "spec.closed co-owned by the writer and a person: user",
 			inc:  newIncident(v1alpha1.StateOpen, closedWith(failed, entry(writerManager, "", fieldsClosedReason), entry(personManager, "", fieldsClosed))),
 			want: v1alpha1.ResolvedByUser},
+		// closedBy reads field-manager names, and a client chooses its name. A person who closes with the writer's
+		// name owns spec.closed as the writer does, and when the annotation was already there (written by the writer
+		// alone) the answer is the writer's. closedBy cannot tell them apart: the admission policy makes that state
+		// impossible (the annotation exists only in the request that closes, by a configured writer), and this case
+		// is why it must (hack/e2e-closed-reason.sh, "the annotation only with the close").
+		{name: "a person closing with the writer's own manager name an incident the writer annotated alone: the writer's (the policy forbids that state)",
+			inc:  newIncident(v1alpha1.StateOpen, closedWith(v1alpha1.ClosedReasonAlertRecovered, entry(writerManager, "", fieldsReason), entry(writerManager, "", fieldsClosed))),
+			want: v1alpha1.ResolvedByAlertRecovered},
 		{name: "another closed reason: user",
 			inc: newIncident(v1alpha1.StateOpen, closedWith("superseded", entry(writerManager, "", fieldsClosedReason))), want: v1alpha1.ResolvedByUser},
 		{name: "no managedFields: user",
