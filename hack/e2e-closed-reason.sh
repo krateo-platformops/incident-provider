@@ -11,7 +11,7 @@
 #                              policy, records the person's close as by user although the annotation says
 #                              analysis-failed; put back, it believes the writer again
 #   only with the close        the annotation can be set only in the request that turns spec.closed on (even the writer is
-#                              refused on its own, after the close, and a person is refused to reopen); a person closing with the
+#                              refused on its own, after the close, and a person cannot reopen: the CRD refuses); a person closing with the
 #                              writer's own field manager name is recorded as user; old objects that carry the annotation cannot
 #                              be closed with it until a writer removes it
 #   Critical                   even the writer is refused an alert-recovered close of an incident whose status.severity or
@@ -208,7 +208,7 @@ echo "PASS: the writer closes with the annotation in one patch: alert-recovered"
 refused_with "only in the request that closes the incident" "the writer changing the annotation after the close" patch "${as_writer[@]}" -- annotated "{\"metadata\":{\"annotations\":{\"$KEY\":\"analysis-failed\"}}}"
 refused "a person changing the annotation" patch "${as_person[@]}" -- annotated "{\"metadata\":{\"annotations\":{\"$KEY\":\"analysis-failed\"}}}"
 refused "a person removing the annotation" patch "${as_person[@]}" -- annotated "{\"metadata\":{\"annotations\":{\"$KEY\":null}}}"
-refused_with "is reopened only in a request that also removes" "a person reopening an incident the writer closed" patch "${as_person[@]}" -- annotated '{"spec":{"closed":false}}'
+refused_with "closed cannot be unset" "a person reopening an incident the writer closed" patch "${as_person[@]}" -- annotated '{"spec":{"closed":false}}'
 [ "$(reason annotated)" = "alert-recovered" ] || fail "the writer's annotation changed: $(reason annotated)"
 need create_as person-with-edit-rights trick
 FM="fm-$WRITER" need patch "${as_person[@]}" -- trick '{"spec":{"closed":true}}'
@@ -254,7 +254,7 @@ wait_by legacy user
 echo "PASS: without the annotation a person's close, even with the writer's manager name, is by user"
 
 echo "== no writers: no policy, nothing blocked, the controller believes nothing"
-upgrade --set 'closedReason.writers={}'
+upgrade --set-json 'closedReason.writers=[]'  # --set 'writers={}' makes [""], which the schema refuses
 gone() { ! kubectl get validatingadmissionpolicy incident-provider-closed-reason >/dev/null 2>&1 && ! kubectl get validatingadmissionpolicybinding incident-provider-closed-reason >/dev/null 2>&1; }
 until_ok 60 "the policy and binding to be removed" gone
 echo "PASS: no writers: the chart installs no policy and no binding"

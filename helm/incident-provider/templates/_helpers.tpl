@@ -146,8 +146,8 @@ writers nothing is blocked and the controller believes no annotation.
 The annotation exists only together with the close: it may be added or changed only in the request that turns
 spec.closed from false to true, so annotation plus closed always means a configured writer closed the incident,
 whatever field manager anyone used (a field manager is a name a client chooses). A close of an incident that already
-carries the annotation from before is refused, and so is reopening one that was closed with it unless the same request
-removes the annotation (which only the writers may do).
+carries the annotation from before is refused (a writer removes it first). Reopening needs no rule: the CRD refuses to
+turn spec.closed off.
 It also refuses, for the writers too, a close with the value alert-recovered (the annotation set to it, or
 spec.closed turned on while it is there) unless status.severity and the label observability.krateo.io/severity
 are both High, Medium or Low: a Critical incident, one with an unknown severity and one with none are never
@@ -180,13 +180,11 @@ Same rule as the tenant policy: the spec is built once, hashed here, and compare
     (dict "name" "oldClosed" "expression" "request.operation == 'UPDATE' && oldObject != null && has(oldObject.spec) && has(oldObject.spec.closed) && oldObject.spec.closed")
     (dict "name" "recovering" "expression" (printf "variables.newHas && object.metadata.annotations[%s] == 'alert-recovered' && (variables.changed || (has(object.spec) && has(object.spec.closed) && object.spec.closed && !variables.oldClosed))" ($key | quote)))
     (dict "name" "newClosed" "expression" "has(object.spec) && has(object.spec.closed) && object.spec.closed")
-    (dict "name" "closing" "expression" "variables.newClosed && !variables.oldClosed")
-    (dict "name" "reopening" "expression" "!variables.newClosed && variables.oldClosed"))
+    (dict "name" "closing" "expression" "variables.newClosed && !variables.oldClosed"))
   "validations" (list
     (dict "expression" (printf "!variables.changed || request.userInfo.username in %s" ($writers | toJson)) "message" "the annotation observability.krateo.io/closed-reason may be added, changed or removed only by the users in closedReason.writers")
     (dict "expression" "!variables.newHas || !variables.changed || variables.closing" "message" "the annotation observability.krateo.io/closed-reason may be added or changed only in the request that closes the incident (spec.closed from false to true), never on its own and never after the close")
     (dict "expression" "!(variables.closing && variables.newHas && !variables.changed)" "message" "this incident already carries the annotation observability.krateo.io/closed-reason from before, so it cannot be closed with it: a user of closedReason.writers removes the annotation first")
-    (dict "expression" "!(variables.reopening && variables.newHas)" "message" "an incident closed with the annotation observability.krateo.io/closed-reason is reopened only in a request that also removes the annotation, which only the users in closedReason.writers may do")
     (dict "expression" "!variables.recovering || variables.sevKnownBelowCritical" "message" "an incident is never closed by alert-recovered unless its status.severity and its label observability.krateo.io/severity are both High, Medium or Low: Critical, an unknown value or none leaves the close to a person")) }}
 {{- $spec | toJson -}}
 {{- end }}

@@ -92,11 +92,11 @@ tests:
           value: "variables.newHas && object.metadata.annotations[\"observability.krateo.io/closed-reason\"] == 'alert-recovered' && (variables.changed || (has(object.spec) && has(object.spec.closed) && object.spec.closed && !variables.oldClosed))"
         documentIndex: 0
       - equal:
-          path: spec.validations[4].expression
+          path: spec.validations[3].expression
           value: "!variables.recovering || variables.sevKnownBelowCritical"
         documentIndex: 0
       - matchRegex:
-          path: "spec.validations[4].message"
+          path: "spec.validations[3].message"
           pattern: "never closed by alert-recovered"
         documentIndex: 0
   - it: lets the annotation exist only together with the close
@@ -113,20 +113,12 @@ tests:
           value: "variables.newClosed && !variables.oldClosed"
         documentIndex: 0
       - equal:
-          path: "spec.variables[10].expression"
-          value: "!variables.newClosed && variables.oldClosed"
-        documentIndex: 0
-      - equal:
           path: "spec.validations[1].expression"
           value: "!variables.newHas || !variables.changed || variables.closing"
         documentIndex: 0
       - equal:
           path: "spec.validations[2].expression"
           value: "!(variables.closing && variables.newHas && !variables.changed)"
-        documentIndex: 0
-      - equal:
-          path: "spec.validations[3].expression"
-          value: "!(variables.reopening && variables.newHas)"
         documentIndex: 0
       - matchRegex:
           path: "spec.validations[1].message"
