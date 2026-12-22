@@ -125,11 +125,12 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		}
 	}
 
+	settle := newSettleWindow()
 	r := newReconciler(mgr, &connector{kube: mgr.GetClient(), alerts: mgr.GetAPIReader(), cfg: cfg, pods: pods, identity: identity,
 		closedReason: NewClosedReasonGuard(mgr.GetAPIReader(), o.ClosedReasonPolicy, o.ClosedReasonPolicyHash, o.ClosedReasonBindingHash),
-		closedSettle: newSettleWindow(),
+		closedSettle: settle,
 		runs:         runs, alertReads: newLastRuns(), discovery: disc, targetReads: newTargetReads(), crds: crds, reader: mgr.GetAPIReader(),
-		log: log, rec: rec}, cfg, runs, log, rec, o.Controller.Timeout)
+		log: log, rec: rec}, cfg, runs, settle, log, rec, o.Controller.Timeout)
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
@@ -144,14 +145,14 @@ func Setup(mgr ctrl.Manager, o Options) error {
 // syncs. The live API reader is for a status-write conflict only: its error then carries the live
 // resourceVersion and generation, the status keys that differ and the newest managedFields entry,
 // which says who wrote last. Nothing is decided from that read.
-func newReconciler(mgr ctrl.Manager, conn reconciler.ExternalConnecter, cfg Config, runs *lastRuns, log logging.Logger, rec event.Recorder, timeout time.Duration) *reconciler.Reconciler {
+func newReconciler(mgr ctrl.Manager, conn reconciler.ExternalConnecter, cfg Config, runs *lastRuns, settle *settleWindow, log logging.Logger, rec event.Recorder, timeout time.Duration) *reconciler.Reconciler {
 	return reconciler.NewReconciler(mgr,
 		resource.ManagedKind(v1alpha1.IncidentGroupVersionKind),
 		reconciler.WithExternalConnecter(conn),
 		reconciler.WithPollInterval(cfg.PollInterval),
-		reconciler.WithPollIntervalHook(func(mg resource.Managed, poll time.Duration) time.Duration {
+		reconciler.WithPollIntervalHook(settleHook(func(mg resource.Managed, poll time.Duration) time.Duration {
 			return runs.pollIntervalHook(cfg.Tenancy, mg, poll)
-		}),
+		}, settle, time.Now)),
 		reconciler.WithLogger(log),
 		reconciler.WithRecorder(rec),
 		reconciler.WithTimeout(timeout),

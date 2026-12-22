@@ -156,7 +156,13 @@ is. The controller believes the annotation only when all of these hold:
   A policy that cannot be read (time-out, API server restarting) is not "none":
   the reconcile fails and is retried. A policy that differs from this chart's
   fingerprints (an upgrade changing the writers, the old pod still running) holds
-  an annotated close for up to five minutes before it is recorded as `user`;
+  an annotated close, and so does a policy that is missing while fingerprints are
+  configured (the new pod up before the policy) and a policy that exists while this
+  pod has no fingerprints (it started with `closedReason.writers` empty, and the
+  writers were just set: with no fingerprints the policy is read anyway). The hold is
+  five minutes from the first sight of the incident (a restart starts it again); the
+  incident is requeued for the end of the window, with or without a script; then it is
+  recorded as `user`. No fingerprints and no policy at all: `user` at once;
 - the annotation exists only together with the close: the policy lets a writer add or
   change it only in the request that turns `spec.closed` from false to true (never on
   its own, never after the close), refuses to close an incident that already carries
@@ -167,6 +173,10 @@ is. The controller believes the annotation only when all of these hold:
   in the meantime stays `user`. The apiserver gives a field to the manager of
   the write that changed it; without `managedFields` that name an owner of
   `spec.closed` the answer is `user`.
+
+Restoring a backup that holds closed, annotated incidents is refused for anybody
+who is not a writer (the annotation arrives with the close, or the object already
+carries it): list the restoring account in `closedReason.writers` for that time.
 
 Otherwise every `spec.closed` is recorded as `user`, whatever the annotation
 says (the controller logs that it did not believe one). This also holds for

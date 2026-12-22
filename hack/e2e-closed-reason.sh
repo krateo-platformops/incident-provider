@@ -72,8 +72,8 @@ create_as() { # create_as <user> <name> [annotation]: the writer's incidents als
 }
 by() { kubectl -n "$NS" get incident "$1" -o jsonpath='{.status.resolution.by}' 2>/dev/null; }
 reason() { kubectl -n "$NS" get incident "$1" -o jsonpath="{.metadata.annotations.observability\.krateo\.io/closed-reason}" 2>/dev/null; }
-wait_by() { # wait_by <incident> <by>
-  local n=$1 want=$2 end=$((SECONDS + 90))
+wait_by() { # wait_by <incident> <by> [seconds]
+  local n=$1 want=$2 end=$((SECONDS + ${3:-90}))
   while [ "$(by "$n")" != "$want" ]; do
     [ "$SECONDS" -lt "$end" ] || fail "$n: status.resolution.by is '$(by "$n")', want $want"
     sleep 3
@@ -141,8 +141,16 @@ policy_enforced() { # a person's annotated create is refused (also: the policy h
 }
 
 echo "== writers set: the policy is live"
-upgrade --set "closedReason.writers={$WRITER}"
+# The first switch-on, not waited for: the controller that runs now was started with no writers (no fingerprints) while the
+# policy is the chart's new one. A writer's close made as soon as the policy is enforced, whichever pod looks at it, must end
+# as the writer's: held while the old pod looks, believed by the new one.
+need helm upgrade --install incident-provider "$chart" -n "$PLATFORM_NS" --reuse-values --set "closedReason.writers={$WRITER}"
 until_ok 120 "the closed-reason policy to be enforced" policy_enforced alert-recovered
+need create_as "$WRITER" rollout
+need patch "${as_writer[@]}" -- rollout "{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}},\"spec\":{\"closed\":true}}"
+need kubectl -n "$PLATFORM_NS" rollout status deploy/incident-provider --timeout=5m
+wait_by rollout alert-recovered 420
+echo "PASS: the first switch-on: a writer's close made while the controller is replaced is recorded as the writer's, not as user"
 
 echo "== a person with edit rights"
 need create_as person-with-edit-rights plain
@@ -226,12 +234,20 @@ need patch "${as_writer[@]}" -- legacy "$only_ann"
 [ "$(reason legacy)" = "alert-recovered" ] || fail "without the policy the writer's lone annotation did not land"
 echo "PASS: planted control: without the policy the writer's lone annotation lands (the state the policy now makes impossible), so the refusal of it above is the policy's"
 need patch "${as_person[@]}" -- open1 '{"spec":{"closed":true}}'
-wait_by open1 user
-echo "PASS: no live policy: a close with the annotation analysis-failed in the same write is recorded as by user"
 need kubectl delete validatingadmissionpolicy incident-provider-closed-reason
 need create_as "$WRITER" open2
 need patch "${as_writer[@]}" -- open2 "{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}},\"spec\":{\"closed\":true}}"
-wait_by open2 user
+# A policy or binding that is missing while the controller holds fingerprints can be the new pod up before the policy
+# (closedReason.writers just set): the close is held for five minutes, plus up to a poll interval, and only then
+# recorded as by user. Both incidents wait out the same window.
+sleep 60
+for n in open1 open2; do
+  [ "$(by "$n")" = "" ] || fail "$n: recorded as '$(by "$n")' at once, want it held while the policy is missing"
+done
+echo "PASS: no live policy: the annotated closes are held, not recorded at once"
+wait_by open1 user 480
+echo "PASS: no live policy: a close with the annotation analysis-failed in the same write is recorded as by user, after the hold"
+wait_by open2 user 60
 echo "PASS: no live policy: even the writer's close is by user"
 
 echo "== put back by the chart: refused again, believed again"

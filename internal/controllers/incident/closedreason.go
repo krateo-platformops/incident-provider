@@ -11,6 +11,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/krateo-platformops/provider-runtime/pkg/resource"
 )
 
 // ClosedReasonGuard decides whether the closed-reason annotation may be believed.
@@ -44,9 +46,10 @@ type Trust struct {
 	Believed bool
 	// Why says, when not Believed, why not.
 	Why string
-	// Differs: the policy and its binding exist, but one of them is not what this controller's chart
-	// rendered. That is an edit, or an upgrade that changed closedReason.writers while this pod,
-	// still running the old chart's fingerprints, was not yet replaced. The caller waits a few
+	// Differs: the policy or its binding is not what this controller's chart rendered (an edit, or an
+	// upgrade that changed closedReason.writers while this pod, still running the old chart's fingerprints,
+	// was not yet replaced), is missing although fingerprints are configured (this pod can be up before the policy),
+	// or exists although this pod has no fingerprints (writers was empty when it started). The caller waits a few
 	// minutes on it (closedReasonSettle) before it records a close as by user for good.
 	Differs bool
 }
@@ -70,22 +73,32 @@ func (g *ClosedReasonGuard) read(ctx context.Context) (Trust, error) {
 	if g.Policy == "" {
 		return Trust{Why: "no closed-reason policy is configured"}, nil
 	}
-	if g.WantPolicyHash == "" || g.WantBindingHash == "" {
-		return Trust{Why: "closedReason.writers is empty: no policy is installed, so the annotation is not believed"}, nil
-	}
+	// Without fingerprints (the chart gives none without writers) the policy is read anyway: an old pod, started
+	// before closedReason.writers was set, runs next to a policy the new chart already installed, and a close the
+	// new policy admitted must not be recorded as by user for good while that pod is replaced.
+	noPrint := g.WantPolicyHash == "" || g.WantBindingHash == ""
 	var p admissionregistrationv1.ValidatingAdmissionPolicy
-	if err := g.reader.Get(ctx, types.NamespacedName{Name: g.Policy}, &p); err != nil {
-		if apierrors.IsNotFound(err) {
-			return Trust{Why: fmt.Sprintf("the ValidatingAdmissionPolicy %s does not exist", g.Policy)}, nil
-		}
-		return Trust{}, fmt.Errorf("cannot read the ValidatingAdmissionPolicy %s: %w", g.Policy, err)
+	perr := g.reader.Get(ctx, types.NamespacedName{Name: g.Policy}, &p)
+	if perr != nil && !apierrors.IsNotFound(perr) {
+		return Trust{}, fmt.Errorf("cannot read the ValidatingAdmissionPolicy %s: %w", g.Policy, perr)
 	}
 	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
-	if err := g.reader.Get(ctx, types.NamespacedName{Name: g.Policy}, &b); err != nil {
-		if apierrors.IsNotFound(err) {
-			return Trust{Why: fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s does not exist", g.Policy)}, nil
+	berr := g.reader.Get(ctx, types.NamespacedName{Name: g.Policy}, &b)
+	if berr != nil && !apierrors.IsNotFound(berr) {
+		return Trust{}, fmt.Errorf("cannot read the ValidatingAdmissionPolicyBinding %s: %w", g.Policy, berr)
+	}
+	if noPrint {
+		if perr != nil && berr != nil {
+			return Trust{Why: "closedReason.writers is empty and no policy exists: the annotation is not believed"}, nil
 		}
-		return Trust{}, fmt.Errorf("cannot read the ValidatingAdmissionPolicyBinding %s: %w", g.Policy, err)
+		return Trust{Differs: true, Why: fmt.Sprintf("the ValidatingAdmissionPolicy or binding %s exists, but this controller was started without fingerprints (closedReason.writers was empty): it is being replaced", g.Policy)}, nil
+	}
+	// Configured but missing: the new pod can be up before the policy is. Held like a differing policy, then "user".
+	if perr != nil {
+		return Trust{Differs: true, Why: fmt.Sprintf("the ValidatingAdmissionPolicy %s does not exist", g.Policy)}, nil
+	}
+	if berr != nil {
+		return Trust{Differs: true, Why: fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s does not exist", g.Policy)}, nil
 	}
 	if b.Spec.PolicyName != g.Policy {
 		return Trust{Why: fmt.Sprintf("the ValidatingAdmissionPolicyBinding %s binds policy %q, not %s", g.Policy, b.Spec.PolicyName, g.Policy)}, nil
@@ -132,6 +145,43 @@ func (w *settleWindow) waiting(uid types.UID, now time.Time) bool {
 		return true
 	}
 	return now.Sub(t) < closedReasonSettle
+}
+
+// until reports the time left of uid's hold, and whether uid is being held at all. It starts nothing.
+func (w *settleWindow) until(uid types.UID, now time.Time) (time.Duration, bool) {
+	if w == nil {
+		return 0, false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	t, ok := w.first[uid]
+	if !ok {
+		return 0, false
+	}
+	left := closedReasonSettle - now.Sub(t)
+	if left <= 0 {
+		return 0, false
+	}
+	return left, true
+}
+
+// settleHook wraps a poll-interval hook so that an incident held by w is looked at again when its hold ends,
+// not only at the next poll. This is asked outside the wrapped hook, which returns early for incidents
+// without a script (the very ones alert-recovered closes). The answer is never below a second: a zero or
+// negative one requeues nothing.
+func settleHook(base func(mg resource.Managed, poll time.Duration) time.Duration, w *settleWindow, now func() time.Time) func(mg resource.Managed, poll time.Duration) time.Duration {
+	return func(mg resource.Managed, poll time.Duration) time.Duration {
+		d := base(mg, poll)
+		if left, held := w.until(mg.GetUID(), now()); held {
+			if left < time.Second {
+				left = time.Second
+			}
+			if left < d {
+				d = left
+			}
+		}
+		return d
+	}
 }
 
 func (w *settleWindow) forget(uid types.UID) {

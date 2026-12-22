@@ -9,11 +9,13 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/krateo-platformops/incident-provider/apis/incident/v1alpha1"
+	"github.com/krateo-platformops/provider-runtime/pkg/resource"
 )
 
 // switchableReader finds the closed-reason policy and binding, and fails every read of them with
@@ -173,13 +175,59 @@ func TestObserveHoldsAClosedReasonCloseWhileThePolicyDiffersFromTheCharts(t *tes
 		}
 	})
 
-	t.Run("a policy that is missing is not an upgrade: user at once", func(t *testing.T) {
+	// The first switch-on: closedReason.writers goes from empty to set. The old pod has no fingerprints, the new
+	// chart's policy is already live, and the writer's close was admitted by it.
+	t.Run("an old pod without fingerprints and a live policy: held, then user", func(t *testing.T) {
+		var none error
+		c, _, _ := switchableReader(t, &none)
+		e := newExternal(newKube(), now)
+		e.closedReason = NewClosedReasonGuard(c, closedReasonPolicy, "", "")
+		e.closedSettle = newSettleWindow()
+		inc := writerClosed(v1alpha1.ClosedReasonAlertRecovered)
+		for _, after := range []time.Duration{0, closedReasonSettle - time.Second} {
+			if err := observeAt(t, e, inc, now.Add(after)); err != nil {
+				t.Fatal(err)
+			}
+			if inc.Status.State == v1alpha1.StateClosed || inc.Status.Resolution != nil {
+				t.Fatalf("after %s the close was recorded (by %q), want it held", after, resolvedBy(inc))
+			}
+		}
+		if err := observeAt(t, e, inc, now.Add(closedReasonSettle+time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolvedBy(inc); got != string(v1alpha1.ResolvedByUser) {
+			t.Errorf("after the window resolution.by = %q, want user", got)
+		}
+	})
+
+	t.Run("an old pod without fingerprints, the new pod takes over inside the window: the writer", func(t *testing.T) {
+		var none error
+		c, ph, bh := switchableReader(t, &none)
+		e := newExternal(newKube(), now)
+		e.closedReason = NewClosedReasonGuard(c, closedReasonPolicy, "", "")
+		e.closedSettle = newSettleWindow()
+		inc := writerClosed(v1alpha1.ClosedReasonAlertRecovered)
+		if err := observeAt(t, e, inc, now); err != nil || inc.Status.Resolution != nil {
+			t.Fatalf("held: err %v, by %q", err, resolvedBy(inc))
+		}
+		n := newExternal(newKube(), now.Add(time.Minute))
+		n.closedReason = NewClosedReasonGuard(c, closedReasonPolicy, ph, bh)
+		n.closedSettle = newSettleWindow()
+		if err := observeAt(t, n, inc, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolvedBy(inc); got != string(v1alpha1.ResolvedByAlertRecovered) {
+			t.Errorf("resolution.by = %q, want alert-recovered", got)
+		}
+	})
+
+	t.Run("control: no fingerprints and no policy at all: user at once", func(t *testing.T) {
 		s := runtime.NewScheme()
 		if err := admissionregistrationv1.AddToScheme(s); err != nil {
 			t.Fatal(err)
 		}
 		e := newExternal(newKube(), now)
-		e.closedReason = NewClosedReasonGuard(fake.NewClientBuilder().WithScheme(s).Build(), closedReasonPolicy, stale, stale)
+		e.closedReason = NewClosedReasonGuard(fake.NewClientBuilder().WithScheme(s).Build(), closedReasonPolicy, "", "")
 		e.closedSettle = newSettleWindow()
 		inc := writerClosed(v1alpha1.ClosedReasonAlertRecovered)
 		if err := observeAt(t, e, inc, now); err != nil {
@@ -189,4 +237,96 @@ func TestObserveHoldsAClosedReasonCloseWhileThePolicyDiffersFromTheCharts(t *tes
 			t.Errorf("resolution.by = %q, want user", got)
 		}
 	})
+
+	// The mirror: the new pod, with fingerprints, is up before the policy is.
+	t.Run("fingerprints configured, the policy missing: held, then user after the window", func(t *testing.T) {
+		s := runtime.NewScheme()
+		if err := admissionregistrationv1.AddToScheme(s); err != nil {
+			t.Fatal(err)
+		}
+		e := newExternal(newKube(), now)
+		e.closedReason = NewClosedReasonGuard(fake.NewClientBuilder().WithScheme(s).Build(), closedReasonPolicy, stale, stale)
+		e.closedSettle = newSettleWindow()
+		inc := writerClosed(v1alpha1.ClosedReasonAlertRecovered)
+		if err := observeAt(t, e, inc, now); err != nil || inc.Status.Resolution != nil {
+			t.Fatalf("held: err %v, by %q", err, resolvedBy(inc))
+		}
+		if err := observeAt(t, e, inc, now.Add(closedReasonSettle-time.Second)); err != nil || inc.Status.Resolution != nil {
+			t.Fatalf("still held: err %v, by %q", err, resolvedBy(inc))
+		}
+		if err := observeAt(t, e, inc, now.Add(closedReasonSettle+time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolvedBy(inc); got != string(v1alpha1.ResolvedByUser) {
+			t.Errorf("after the window resolution.by = %q, want user", got)
+		}
+	})
+
+	t.Run("fingerprints configured, the policy appears inside the window: believed", func(t *testing.T) {
+		var none error
+		c, ph, bh := switchableReader(t, &none)
+		empty := runtime.NewScheme()
+		if err := admissionregistrationv1.AddToScheme(empty); err != nil {
+			t.Fatal(err)
+		}
+		missing := fake.NewClientBuilder().WithScheme(empty).Build()
+		e := newExternal(newKube(), now)
+		e.closedReason = NewClosedReasonGuard(missing, closedReasonPolicy, ph, bh)
+		e.closedSettle = newSettleWindow()
+		inc := writerClosed(v1alpha1.ClosedReasonAlertRecovered)
+		if err := observeAt(t, e, inc, now); err != nil || inc.Status.Resolution != nil {
+			t.Fatalf("held: err %v, by %q", err, resolvedBy(inc))
+		}
+		e.closedReason = NewClosedReasonGuard(c, closedReasonPolicy, ph, bh) // the policy has appeared
+		if err := observeAt(t, e, inc, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolvedBy(inc); got != string(v1alpha1.ResolvedByAlertRecovered) {
+			t.Errorf("resolution.by = %q, want alert-recovered", got)
+		}
+	})
+}
+
+// An incident held by the settle window is looked at again when the hold ends, not only at the next
+// poll, with and without a script (alert-recovered closes incidents that have none).
+func TestSettleHookWakesAHeldIncidentAtTheEndOfItsWindow(t *testing.T) {
+	now := t0.Add(10 * time.Minute)
+	poll := time.Minute
+	withScript := newIncident(v1alpha1.StateOpen)
+	noScript := newIncident(v1alpha1.StateOpen)
+	withScript.UID, noScript.UID = "with-script", "no-script"
+	base := func(mg resource.Managed, p time.Duration) time.Duration { return p }
+
+	hold := func(w *settleWindow, uid types.UID, seen time.Time) {
+		if !w.waiting(uid, seen) {
+			t.Fatal("the wait did not start")
+		}
+	}
+	for _, inc := range []*v1alpha1.Incident{withScript, noScript} {
+		t.Run(string(inc.UID), func(t *testing.T) {
+			w := newSettleWindow()
+			hook := settleHook(base, w, func() time.Time { return now })
+			if got := hook(inc, poll); got != poll {
+				t.Errorf("not held: %s, want the poll interval %s as today", got, poll)
+			}
+			hold(w, inc.UID, now.Add(-closedReasonSettle+20*time.Second))
+			if got := hook(inc, 10*time.Minute); got != 20*time.Second {
+				t.Errorf("20 s left: %s, want 20s", got)
+			}
+			if got := hook(inc, 5*time.Second); got != 5*time.Second {
+				t.Errorf("a nearer poll wins: %s, want 5s", got)
+			}
+			w2 := newSettleWindow()
+			hold(w2, inc.UID, now.Add(-closedReasonSettle+200*time.Millisecond))
+			if got := settleHook(base, w2, func() time.Time { return now })(inc, 10*time.Minute); got != time.Second {
+				t.Errorf("0.2 s left: %s, want 1s, never 0", got)
+			}
+		})
+	}
+	// A hold that has ended asks for nothing: the poll interval as today (the close is recorded on this pass).
+	w := newSettleWindow()
+	hold(w, withScript.UID, now.Add(-closedReasonSettle-time.Second))
+	if got := settleHook(base, w, func() time.Time { return now })(withScript, poll); got != poll {
+		t.Errorf("an ended hold: %s, want %s", got, poll)
+	}
 }

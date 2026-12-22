@@ -374,19 +374,17 @@ func applySpec(inc *v1alpha1.Incident, now time.Time, reasonTrusted bool) (chang
 // configured, every close is user, however the incident is annotated.
 //
 // The writer closes with one object patch that sets spec.closed and the closed-reason annotation
-// (analysis-failed: its analysis failed; alert-recovered: the Alert has been OK for its grace). The annotation alone does not say who closed: a person
-// may close an incident that carries it (one copied from another incident, or one the writer
-// annotated in a race with the person's close). So the annotation counts only when the field
-// managers that own spec.closed in metadata.managedFields all own the annotation too: whoever set
-// closed also set the reason, in the same write or after an earlier one. The apiserver gives a
-// field to the manager of the write that changed it, so a person's close is owned by their client
-// (kubectl-edit, the portal's), and the writer's later patch of the same value takes nothing from
-// it. Without managedFields that name an owner of spec.closed the answer is user, as before
-// analysis-failed existed.
-//
-// Field managers are names clients choose, not identities: a person who sets both fields with the
-// writer's manager name is recorded as analysis-failed. resolution.by is a record, not a grant,
-// and anyone who may write spec.closed may close the incident anyway.
+// (analysis-failed: its analysis failed; alert-recovered: the Alert has been OK for its grace). The
+// admission policy lets the annotation exist only in the request that closes, and only by a configured
+// writer (and refuses to close an incident that already carries it), so annotation plus spec.closed
+// means a writer closed it. Field managers are names clients choose, so they are no identity; the
+// check that the managers that own spec.closed in metadata.managedFields all own the annotation too
+// is kept as a second line (a close without any managedFields that name an owner is user, as before
+// analysis-failed existed). A person who closed with the writer's manager name an incident that
+// carried the annotation alone (an object from before the rule) would be taken for the writer here;
+// the policy forbids that state (see hack/e2e-closed-reason.sh, "the annotation only with the close").
+// resolution.by is a record, not a grant, and anyone who may write spec.closed may close the incident
+// anyway.
 func closedBy(inc *v1alpha1.Incident, reasonTrusted bool) v1alpha1.ResolvedBy {
 	if !reasonTrusted {
 		return v1alpha1.ResolvedByUser
