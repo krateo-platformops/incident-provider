@@ -1,6 +1,7 @@
 # apiServerEgress cilium: the NetworkPolicy keeps no egress and no ingress, and the chart renders one CiliumNetworkPolicy beside it
-# that allows egress to the entity kube-apiserver and nothing else. The assertions are exact on purpose: a different selector, a
-# further entity, `world` or `all` in place of kube-apiserver, or an ingress rule must each fail one of them.
+# that allows egress to the entity kube-apiserver, on the apiserver's own port only, and nothing else. The assertions are exact on
+# purpose: a different selector, a further entity, `world` or `all` in place of kube-apiserver, a rule without toPorts (which opens
+# every port of the apiserver's machine: the kubelet's 10250, etcd, SSH), or an ingress rule must each fail one of them.
 suite: the check policy on a Cilium cluster
 templates:
   - templates/checks.yaml
@@ -9,6 +10,7 @@ release:
   namespace: krateo-system
 set:
   checks.networkPolicy.apiServerEgress: cilium
+  checks.networkPolicy.apiServerPorts: [6443]
 kubernetesProvider:
   scheme:
     "v1/Service":
@@ -22,15 +24,40 @@ kubernetesProvider:
         clusterIPs: ["34.118.224.1"]
         ports: [{name: https, port: 443.0, protocol: TCP}]
 tests:
-  - it: renders the CiliumNetworkPolicy, egress to kube-apiserver only
+  - it: renders the CiliumNetworkPolicy, egress to kube-apiserver on its own port only
     documentSelector: {path: kind, value: CiliumNetworkPolicy}
     asserts:
       - equal: {path: apiVersion, value: cilium.io/v2}
       - equal: {path: metadata.name, value: incident-provider-checks-apiserver}
       - equal: {path: metadata.namespace, value: krateo-incident-checks}
       - equal: {path: spec.endpointSelector, value: {matchLabels: {app.kubernetes.io/component: incident-check}}}
-      - equal: {path: spec.egress, value: [{toEntities: [kube-apiserver]}]}
-      - equal: {path: "spec", value: {endpointSelector: {matchLabels: {app.kubernetes.io/component: incident-check}}, egress: [{toEntities: [kube-apiserver]}]}}
+      - equal: {path: spec.egress, value: [{toEntities: [kube-apiserver], toPorts: [{ports: [{port: "6443", protocol: TCP}]}]}]}
+      - exists: {path: "spec.egress[0].toPorts"}
+      - equal: {path: "spec", value: {endpointSelector: {matchLabels: {app.kubernetes.io/component: incident-check}}, egress: [{toEntities: [kube-apiserver], toPorts: [{ports: [{port: "6443", protocol: TCP}]}]}]}}
+  - it: renders every port it is given, as a string, TCP
+    set:
+      checks.networkPolicy.apiServerPorts: [6443, 8443]
+    documentSelector: {path: kind, value: CiliumNetworkPolicy}
+    asserts:
+      - equal: {path: "spec.egress[0].toPorts", value: [{ports: [{port: "6443", protocol: TCP}, {port: "8443", protocol: TCP}]}]}
+  - it: refuses cilium without a port, which would open every port of the apiserver's machine
+    set:
+      checks.networkPolicy.apiServerPorts: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "apiServerEgress is cilium and checks.networkPolicy.apiServerPorts is empty"
+  - it: refuses a port that is not a port
+    set:
+      checks.networkPolicy.apiServerPorts: [0]
+    asserts:
+      - failedTemplate:
+          errorPattern: "minimum: got 0, want 1"
+  - it: refuses a port above 65535
+    set:
+      checks.networkPolicy.apiServerPorts: [70000]
+    asserts:
+      - failedTemplate:
+          errorPattern: "maximum: got 70,000, want 65,535"
   - it: leaves the NetworkPolicy without any allowed traffic, in both directions, and names no address
     documentSelector: {path: kind, value: NetworkPolicy}
     asserts:
@@ -51,15 +78,17 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "only for checks.networkPolicy.apiServerEgress address"
-  - it: refuses ports, which only the port mode takes
+  - it: refuses ports in the external mode, which takes none
     set:
+      checks.networkPolicy.apiServerEgress: external
       checks.networkPolicy.apiServerPorts: [6443]
     asserts:
       - failedTemplate:
-          errorPattern: "only for checks.networkPolicy.apiServerEgress port"
+          errorPattern: "only for checks.networkPolicy.apiServerEgress port or cilium"
   - it: renders no CiliumNetworkPolicy in the external mode
     set:
       checks.networkPolicy.apiServerEgress: external
+      checks.networkPolicy.apiServerPorts: []
     asserts:
       - hasDocuments: {count: 7}
       - isKind: {of: NetworkPolicy}

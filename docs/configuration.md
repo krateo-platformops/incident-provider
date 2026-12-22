@@ -95,7 +95,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.networkPolicy.enabled` | `true` | the check NetworkPolicy |
 | `checks.networkPolicy.apiServerEgress` | `address` | how the policy names the apiserver: `address`, `port`, `external` or `cilium` |
 | `checks.networkPolicy.apiServer` | `[]` | `address` only: `[{cidr, ports}]`; empty looks the apiserver up at every render |
-| `checks.networkPolicy.apiServerPorts` | `[]` | `port` only, and required there: the apiserver's own port; 443 is refused |
+| `checks.networkPolicy.apiServerPorts` | `[]` | `port` and `cilium` only, and required there, no default: the apiserver's own port, often 6443, not the Service's 443; `port` refuses 443 |
 
 ## What the check pods can do
 
@@ -129,15 +129,20 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
     `external`, and the chart renders one more object beside it, a
     `CiliumNetworkPolicy` named `<release>-checks-apiserver` in `checks.namespace`:
     the same pods (`app.kubernetes.io/component: incident-check`), egress only to
-    the entity `kube-apiserver`, no other entity, no ingress rule. It changes
+    the entity `kube-apiserver` on the ports in `checks.networkPolicy.apiServerPorts`
+    only, no other entity, no ingress rule. The entity names a machine, not a port,
+    so without `toPorts` every port of the apiserver's machine would be open (the
+    kubelet's 10250, etcd, SSH): `apiServerPorts` is required here, with no
+    default, and is the port the apiserver itself listens on, often 6443, not the
+    Service's 443 (policy sees the address after the Service has been translated).
+    It changes
     nothing about ingress: the NetworkPolicy already selects these pods for
     Ingress with no rule, so ingress is denied, and the two policies add up. The
     render never asks the cluster whether it serves `cilium.io/v2`
     `CiliumNetworkPolicy` (helm's capabilities hold that only when helm asks a
     live API server, never under `helm template`): on a cluster without Cilium
     the install or upgrade fails on that object when helm maps it, before any
-    object is changed, and the release keeps what it had. Rendered by core-provider as a composition, the refusal is the condition `ChartRenderable=False` with reason `UnservedKind` in the composition's status; the policies already in the cluster are left as they were (same objects, the fence still holds), and the next reconcile renders again once the kind is served, with nothing to do. `checks.networkPolicy.apiServer` and
-    `checks.networkPolicy.apiServerPorts` must stay empty.
+    object is changed, and the release keeps what it had. Rendered by core-provider as a composition, the refusal is the condition `ChartRenderable=False` with reason `UnservedKind` in the composition's status; the policies already in the cluster are left as they were (same objects, the fence still holds), and the next reconcile renders again once the kind is served, with nothing to do. `checks.networkPolicy.apiServer` must stay empty.
   - `external`: not at all. The policy allows no egress, and a policy you apply
     yourself opens the apiserver, because policies add up.
   - `port`: by its port alone, `checks.networkPolicy.apiServerPorts`, with no
