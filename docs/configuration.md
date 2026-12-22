@@ -136,7 +136,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
     `CiliumNetworkPolicy` (helm's capabilities hold that only when helm asks a
     live API server, never under `helm template`): on a cluster without Cilium
     the install or upgrade fails on that object when helm maps it, before any
-    object is changed, and the release keeps what it had. `checks.networkPolicy.apiServer` and
+    object is changed, and the release keeps what it had. Rendered by core-provider as a composition, the refusal is the condition `ChartRenderable=False` with reason `UnservedKind` in the composition's status; the policies already in the cluster are left as they were (same objects, the fence still holds), and the next reconcile renders again once the kind is served, with nothing to do. `checks.networkPolicy.apiServer` and
     `checks.networkPolicy.apiServerPorts` must stay empty.
   - `external`: not at all. The policy allows no egress, and a policy you apply
     yourself opens the apiserver, because policies add up.
