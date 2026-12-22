@@ -72,8 +72,6 @@ apply:
   recordsNamespace: krateo-incident-records
   createRecordsNamespace: true
 
-# The check pods: they run the precondition and verify scripts, and the apply script of an
-# IncidentApply.
 # Who may write the annotation observability.krateo.io/closed-reason on an Incident. It is what makes
 # resolution.by analysis-failed or alert-recovered instead of user, and an annotation says nothing about
 # who wrote it, so a ValidatingAdmissionPolicy refuses every other user to add, change or remove it.
@@ -84,6 +82,8 @@ apply:
 closedReason:
   writers: []
 
+# The check pods: they run the precondition and verify scripts, and the apply script of an
+# IncidentApply.
 checks:
   # Namespaces whose incidents run under the PLATFORM check identity (the cluster-wide reader
   # below). The Incident's own metadata.namespace decides, nothing it says about itself: an

@@ -73,7 +73,7 @@ func TestReconcilerHasLiveAPIReader(t *testing.T) {
 			},
 		}, nil
 	})
-	r := newReconciler(mgr, conn, Config{PollInterval: time.Minute}, newLastRuns(), logging.NewNopLogger(), event.NewNopRecorder(), 10*time.Second)
+	r := newReconciler(mgr, conn, Config{PollInterval: time.Minute}, newLastRuns(), newSettleWindow(), logging.NewNopLogger(), event.NewNopRecorder(), 10*time.Second)
 
 	_, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(inc)})
 	if err == nil {

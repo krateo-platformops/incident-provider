@@ -55,7 +55,11 @@ func TestClosedReasonGuard(t *testing.T) {
 		why     string
 	}{
 		{name: "live, unedited, with writers", trusted: true},
-		{name: "no writers (the chart gives no fingerprints)", noHash: true, why: "writers is empty"},
+		// An old pod started with no writers has no fingerprints; a policy that exists is the new chart's, being rolled out.
+		{name: "no fingerprints, a policy exists (writers was just set): held", noHash: true, why: "without fingerprints"},
+		{name: "no fingerprints and no policy (no writers)", noHash: true, why: "writers is empty", mutate: func(*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) string {
+			return "both"
+		}},
 		{name: "no policy named", noName: true, why: "no closed-reason policy"},
 		{name: "policy removed", mutate: func(*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) string {
 			return "policy"
@@ -101,10 +105,10 @@ func TestClosedReasonGuard(t *testing.T) {
 				drop = tc.mutate(p, b)
 			}
 			objs := []client.Object{}
-			if drop != "policy" {
+			if drop != "policy" && drop != "both" {
 				objs = append(objs, p)
 			}
-			if drop != "binding" {
+			if drop != "binding" && drop != "both" {
 				objs = append(objs, b)
 			}
 			s := runtime.NewScheme()
@@ -133,8 +137,8 @@ func TestClosedReasonGuard(t *testing.T) {
 			if !tc.trusted && !strings.Contains(tr.Why, tc.why) {
 				t.Errorf("why = %q, want it to contain %q", tr.Why, tc.why)
 			}
-			// Only a policy that exists and differs from the chart's can be an upgrade under way.
-			if wantDiffers := strings.Contains(tc.why, "it was edited"); tr.Differs != wantDiffers {
+			// A differing, a missing (with fingerprints configured) or an unprinted-but-existing policy can be a roll-out under way.
+			if wantDiffers := strings.Contains(tc.why, "it was edited") || strings.Contains(tc.why, "does not exist") || strings.Contains(tc.why, "without fingerprints"); tr.Differs != wantDiffers {
 				t.Errorf("Differs = %v, want %v", tr.Differs, wantDiffers)
 			}
 		})

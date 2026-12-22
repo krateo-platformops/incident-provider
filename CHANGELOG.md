@@ -4,6 +4,16 @@
 
 ### Before you upgrade
 
+- **List alert-provider's account in `closedReason.writers`, even if nobody uses the self-closing.** Without it every close is recorded
+  `user`, `analysis-failed` included. An open incident that still carries the closed-reason annotation (written before the rule that the
+  annotation exists only with the close) cannot be closed by anybody until a writer removes it. Restoring a backup with closed, annotated
+  incidents needs the restoring account listed for that time.
+- **The first switch-on no longer records a writer's close as `user`.** When `closedReason.writers` goes from empty to set, the old pod has
+  no fingerprints while the new policy is already live. The guard now reads the policy anyway: found, the annotated close is held; none at
+  all, `user` at once. The mirror is held too: fingerprints configured but the policy or binding missing (the new pod up before the policy).
+  The hold is five minutes from the first sight of the incident; the incident is requeued for the end of the window
+  (the poll-interval hook), so it is looked at then and not a poll later. A restart starts the window again. After it the close is recorded `user`. A comment in values.yaml and in `closedBy` that had gone out of date is corrected.
+
 - **The closed-reason annotation has writers, and without them it is no longer believed.** `observability.krateo.io/closed-reason`
   (what makes `status.resolution.by` `analysis-failed` or `alert-recovered`) can be added, changed or removed only by the users
   in the new value `closedReason.writers`, through a ValidatingAdmissionPolicy and binding the chart renders
