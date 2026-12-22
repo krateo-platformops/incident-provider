@@ -153,9 +153,13 @@ checks:
     #             is a node's and an ipBlock never selects it (a Cilium cluster). WIDER than address: a check can
     #             then reach any host on that port. 443 is refused, it would open every HTTPS destination.
     #   external  not at all: this policy allows no egress, and a policy you apply yourself opens the apiserver
-    #             exactly, because policies add up. On Cilium a CiliumNetworkPolicy with
-    #             `toEntities: [kube-apiserver]` (docs/configuration.md has it ready). Until it exists the
-    #             checks reach nothing.
+    #             exactly, because policies add up. Until it exists the checks reach nothing.
+    #   cilium    for a Cilium cluster: this policy allows no egress, and the chart renders, beside it, a
+    #             CiliumNetworkPolicy that allows egress to the entity kube-apiserver only, on apiServerPorts only:
+    #             the entity is a machine, and without a port every port of it (the kubelet's 10250, etcd, SSH)
+    #             would be open. The render never asks
+    #             the cluster whether it serves that kind: where it does not, the install or upgrade itself fails
+    #             on the object, before anything is changed.
     apiServerEgress: address
     # address only: [{cidr: 10.0.0.1/32, ports: [443]}]. Empty means the kubernetes Service and its
     # EndpointSlices (found by their label, whatever their name) are looked up at every render; a render without
@@ -163,5 +167,6 @@ checks:
     # cluster whose slices list no address at that moment (a control-plane repair), the render is refused and
     # the live policy stays as it is.
     apiServer: []
-    # port only, and required there: the port the apiserver itself listens on, often 6443. Not the Service's 443.
+    # port and cilium only, and required there, with no default: the port the apiserver itself listens on, often
+    # 6443. Not the Service's 443 (policy sees the address after the Service has been translated). In port mode 443 is refused.
     apiServerPorts: []

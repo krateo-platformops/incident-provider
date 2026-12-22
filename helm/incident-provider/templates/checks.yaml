@@ -76,7 +76,11 @@ subjects:
 {{- $mode := $np.apiServerEgress | default "address" }}
 {{- $apiServer := $np.apiServer }}
 {{- /* How the policy names the apiserver, an explicit choice (values.yaml): `address` by IP, `port` by its port alone,
-     `external` not at all. Only `address` looks anything up. A key that the chosen mode would ignore is refused. */}}
+     `external` not at all, `cilium` not at all here plus a CiliumNetworkPolicy of the chart's own. Only `address` looks
+     anything up. A key that the chosen mode would ignore is refused. */}}
+{{- if and (ne $mode "address") (ne $mode "port") (ne $mode "external") (ne $mode "cilium") }}
+{{- fail (printf "checks.networkPolicy.apiServerEgress is %q: it is address, port, external or cilium" $mode) }}
+{{- end }}
 {{- if eq $mode "port" }}
 {{- if not $np.apiServerPorts }}
 {{- fail "checks.networkPolicy.apiServerEgress is port and checks.networkPolicy.apiServerPorts is empty: list the apiserver's own port, a rule without ports would allow everything" }}
@@ -86,8 +90,20 @@ subjects:
 {{- fail "checks.networkPolicy.apiServerPorts lists 443 with checks.networkPolicy.apiServerEgress port: a port without an address would open every HTTPS destination to the checks. List the apiserver's own port, or use apiServerEgress external" }}
 {{- end }}
 {{- end }}
+{{- else if eq $mode "cilium" }}
+{{- /* The entity kube-apiserver names a machine, not a port: a rule to it without toPorts opens every port of that machine (the
+     kubelet's 10250, etcd, SSH). So the apiserver's own port is required here, with no default: it is often 6443, and it is
+     the port the apiserver listens on, not the Service's 443 (policy sees the address after the Service has been translated). */}}
+{{- if not $np.apiServerPorts }}
+{{- fail "checks.networkPolicy.apiServerEgress is cilium and checks.networkPolicy.apiServerPorts is empty: list the port the apiserver itself listens on (often 6443, not the Service's 443). Without ports the rule to the entity kube-apiserver would open every port of the apiserver's machine: the kubelet's 10250, etcd, SSH" }}
+{{- end }}
+{{- range $np.apiServerPorts }}
+{{- if or (lt (int .) 1) (gt (int .) 65535) (ne (float64 .) (float64 (int .))) }}
+{{- fail (printf "checks.networkPolicy.apiServerPorts has %v: a port is a whole number from 1 to 65535" .) }}
+{{- end }}
+{{- end }}
 {{- else if $np.apiServerPorts }}
-{{- fail (printf "checks.networkPolicy.apiServerPorts is only for checks.networkPolicy.apiServerEgress port, and it is %s: in address mode each entry of checks.networkPolicy.apiServer carries its ports" $mode) }}
+{{- fail (printf "checks.networkPolicy.apiServerPorts is only for checks.networkPolicy.apiServerEgress port or cilium, and it is %s: in address mode each entry of checks.networkPolicy.apiServer carries its ports" $mode) }}
 {{- end }}
 {{- if and (ne $mode "address") $apiServer }}
 {{- fail (printf "checks.networkPolicy.apiServer is only for checks.networkPolicy.apiServerEgress address, and it is %s" $mode) }}
@@ -163,4 +179,31 @@ spec:
         {{- end }}
     {{- end }}
   {{- end }}
+{{- if eq $mode "cilium" }}
+---
+# The apiserver, named by Cilium itself: the entity kube-apiserver selects it wherever its address is (a node's, where an
+# ipBlock selects nothing), on the apiserver's own port only (checks.networkPolicy.apiServerPorts): the entity is a machine, and
+# without toPorts every port of it would be open. Egress only, to that entity only. This object says nothing about ingress, so it changes none:
+# the NetworkPolicy above selects the same pods for Ingress with no rule, which denies it, and the two add up.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}-checks-apiserver
+  namespace: {{ .Values.checks.namespace }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/component: incident-check
+  egress:
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            {{- range $np.apiServerPorts }}
+            - port: {{ int . | quote }}
+              protocol: TCP
+            {{- end }}
+{{- end }}
 {{- end }}
