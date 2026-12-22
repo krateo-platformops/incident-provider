@@ -9,6 +9,13 @@
   NetworkPolicy names the apiserver, for networks where an ipBlock does not select it (a Cilium cluster). `port` needs the new
   `checks.networkPolicy.apiServerPorts` and is wider than an address; `external` leaves the apiserver to a policy applied outside
   the chart. See "What the check pods can do" in docs/configuration.md. Nothing changes for an installation that sets neither.
+- `checks.networkPolicy.apiServerEgress: cilium` is a fourth way to name the apiserver, for a Cilium cluster. The NetworkPolicy keeps no
+  egress, and the chart renders a `CiliumNetworkPolicy` beside it that allows egress to the entity `kube-apiserver`, on
+  `checks.networkPolicy.apiServerPorts` only, and nothing else; it was applied by hand until now. The entity names a machine, not a
+  port, so a rule without ports would open every port of the apiserver's machine (the kubelet's 10250, etcd, SSH): the chart
+  refuses `cilium` without `apiServerPorts`, which has no default (the port the apiserver itself listens on, often 6443, not the
+  Service's 443). The render does not depend on the cluster serving the kind; where it does not, the install fails on that object. Nothing changes for an
+  installation that does not set it.
 - Third-party images are at their latest stable release, each pinned by version and digest: the Go builder (golang 1.27.5, Debian trixie), the distroless runtime base (static, Debian 13), the check image's alpine (3.25.1) and the end-to-end kind node (Kubernetes 1.37.0).
 - Tenant runs now also fail closed on drift: the controller compares the live admission policy and binding with the
   fingerprints the chart rendered (`INCIDENT_PROVIDER_TENANT_POLICY_HASH`, `..._BINDING_HASH`) and refuses tenant
