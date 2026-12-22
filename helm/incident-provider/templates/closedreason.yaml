@@ -1,0 +1,34 @@
+{{- include "incident-provider.requireAdmissionPolicy" . }}
+# Who may write the closed-reason annotation. See "incident-provider.closedReasonPolicySpec" in
+# _helpers.tpl. The controller refuses to trust the annotation (resolution.by stays user) when
+# closedReason.writers is empty or this policy or its binding is missing or was edited.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "incident-provider.closedReasonPolicyName" . }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+  annotations:
+    observability.krateo.io/spec-hash: {{ include "incident-provider.closedReasonPolicyHash" . }}
+spec:
+  failurePolicy: {{ (include "incident-provider.closedReasonPolicySpec" . | fromJson).failurePolicy }}
+  matchConstraints:
+    matchPolicy: {{ (include "incident-provider.closedReasonPolicySpec" . | fromJson).matchPolicy }}
+    resourceRules:
+      {{- (include "incident-provider.closedReasonPolicySpec" . | fromJson).resourceRules | toYaml | nindent 6 }}
+  matchConditions: []
+  variables:
+    {{- (include "incident-provider.closedReasonPolicySpec" . | fromJson).variables | toYaml | nindent 4 }}
+  validations:
+    {{- (include "incident-provider.closedReasonPolicySpec" . | fromJson).validations | toYaml | nindent 4 }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "incident-provider.closedReasonPolicyName" . }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+  annotations:
+    observability.krateo.io/spec-hash: {{ include "incident-provider.closedReasonBindingHash" . }}
+spec:
+  {{- include "incident-provider.closedReasonBindingSpec" . | fromJson | toYaml | nindent 2 }}

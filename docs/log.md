@@ -195,6 +195,22 @@ the network, while demo (Calico) enforces it. The docs now say the fence needs
 enforcement and that nothing in the chart detects its absence. Read-only RBAC
 and `dnsPolicy: None` are unaffected. No code change.
 
+## 2026-12-22 — closed-reason annotation: only the configured writers
+
+An annotation says nothing about who wrote it, and field managers are names a
+client chooses, so anyone who may edit an incident could record a close as
+`analysis-failed` or `alert-recovered`. Now:
+- **A ValidatingAdmissionPolicy** (`<release>-closed-reason`, `failurePolicy:
+  Fail`) lets only `closedReason.writers` add, change or remove the annotation,
+  on create, update and every subresource of incidents.
+- **The controller believes the annotation only** with writers configured and
+  the live policy and binding equal to the rendered ones (fingerprints, as for
+  the tenant policy). Otherwise `resolution.by` is `user`. This closes the
+  older `analysis-failed` hole too.
+- **Upgrade:** with `closedReason.writers` empty (the default) the writer's own
+  close patch is refused, because it carries the annotation. List its service
+  account before upgrading, or its closes fail.
+
 ## 2026-12-22 — `resolution.by: alert-recovered`
 
 alert-provider closes an incident that has no analysis to verify once its

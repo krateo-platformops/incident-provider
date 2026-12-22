@@ -65,6 +65,11 @@ type Options struct {
 	// TenantPolicyHash and TenantBindingHash are the fingerprints of the policy and binding the chart
 	// rendered; the live ones must match.
 	TenantPolicyHash, TenantBindingHash string
+	// ClosedReasonPolicy names the ValidatingAdmissionPolicy and binding that let only the configured
+	// writers touch the closed-reason annotation; ClosedReasonPolicyHash and ClosedReasonBindingHash
+	// are the fingerprints the chart rendered (empty without writers). The annotation is believed
+	// only while the live ones match.
+	ClosedReasonPolicy, ClosedReasonPolicyHash, ClosedReasonBindingHash string
 	// SweepInterval is how often the identities of tenant namespaces that no longer need one are
 	// deleted.
 	SweepInterval time.Duration
@@ -121,7 +126,8 @@ func Setup(mgr ctrl.Manager, o Options) error {
 	}
 
 	r := newReconciler(mgr, &connector{kube: mgr.GetClient(), alerts: mgr.GetAPIReader(), cfg: cfg, pods: pods, identity: identity,
-		runs: runs, alertReads: newLastRuns(), discovery: disc, targetReads: newTargetReads(), crds: crds, reader: mgr.GetAPIReader(),
+		closedReason: NewClosedReasonGuard(mgr.GetAPIReader(), o.ClosedReasonPolicy, o.ClosedReasonPolicyHash, o.ClosedReasonBindingHash),
+		runs:         runs, alertReads: newLastRuns(), discovery: disc, targetReads: newTargetReads(), crds: crds, reader: mgr.GetAPIReader(),
 		log: log, rec: rec}, cfg, runs, log, rec, o.Controller.Timeout)
 
 	return ctrl.NewControllerManagedBy(mgr).
@@ -221,7 +227,9 @@ type connector struct {
 	pods   CheckPods
 	// identity makes the service account and RoleBinding of each tenant namespace.
 	identity *Identity
-	runs     *lastRuns
+	// closedReason says whether the closed-reason annotation may be believed.
+	closedReason *ClosedReasonGuard
+	runs         *lastRuns
 	// alertReads is when each incident's Alert was last read.
 	alertReads *lastRuns
 	// discovery and targetReads read whether the cluster serves each applyAction's target.
@@ -241,20 +249,21 @@ func (c *connector) Connect(_ context.Context, mg resource.Managed) (reconciler.
 		return nil, errNotIncident
 	}
 	return &external{
-		kube:        c.kube,
-		alerts:      c.alerts,
-		cfg:         c.cfg,
-		pods:        c.pods,
-		identity:    c.identity,
-		runs:        c.runs,
-		alertReads:  c.alertReads,
-		discovery:   c.discovery,
-		targetReads: c.targetReads,
-		crds:        c.crds,
-		reader:      c.reader,
-		log:         c.log.WithValues("incident", inc.Namespace+"/"+inc.Name),
-		rec:         c.rec,
-		now:         time.Now,
+		kube:         c.kube,
+		alerts:       c.alerts,
+		cfg:          c.cfg,
+		pods:         c.pods,
+		identity:     c.identity,
+		closedReason: c.closedReason,
+		runs:         c.runs,
+		alertReads:   c.alertReads,
+		discovery:    c.discovery,
+		targetReads:  c.targetReads,
+		crds:         c.crds,
+		reader:       c.reader,
+		log:          c.log.WithValues("incident", inc.Namespace+"/"+inc.Name),
+		rec:          c.rec,
+		now:          time.Now,
 	}, nil
 }
 
@@ -316,21 +325,22 @@ func (p plan) String() string {
 }
 
 type external struct {
-	kube        client.Client
-	alerts      client.Reader
-	cfg         Config
-	pods        CheckPods
-	identity    *Identity
-	runs        *lastRuns
-	alertReads  *lastRuns
-	discovery   discovery.DiscoveryInterface
-	targetReads *targetReads
-	crds        crdGetter
-	reader      client.Reader
-	log         logging.Logger
-	rec         event.Recorder
-	now         func() time.Time
-	plan        plan
+	kube         client.Client
+	alerts       client.Reader
+	cfg          Config
+	pods         CheckPods
+	identity     *Identity
+	closedReason *ClosedReasonGuard
+	runs         *lastRuns
+	alertReads   *lastRuns
+	discovery    discovery.DiscoveryInterface
+	targetReads  *targetReads
+	crds         crdGetter
+	reader       client.Reader
+	log          logging.Logger
+	rec          event.Recorder
+	now          func() time.Time
+	plan         plan
 }
 
 // Observe reads the incident's check pods, records the finished ones and applies the resulting
@@ -362,7 +372,15 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 
 	now := e.now()
 	before := inc.Status.DeepCopy()
-	changes, consumed := applySpec(inc, now)
+	reasonTrusted := false
+	if inc.Spec.Closed && inc.Status.State != v1alpha1.StateClosed {
+		var why string
+		reasonTrusted, why = e.closedReason.Trusted(ctx)
+		if !reasonTrusted && inc.GetAnnotations()[v1alpha1.AnnotationClosedReason] != "" {
+			e.log.Info("the closed-reason annotation is not believed: the close is recorded as by user", "incident", inc.Namespace+"/"+inc.Name, "why", why)
+		}
+	}
+	changes, consumed := applySpec(inc, now, reasonTrusted)
 	e.plan = plan{changes: changes, consumeApplied: consumed}
 	var policy policyIssue
 	if e.identity != nil && e.cfg.Tenancy.Tenant(inc.Namespace) && hasScripts(inc.Spec.ConfinedHowToFix) {

@@ -135,20 +135,33 @@ the matching annotation, `user` for any other `spec.closed`, including an
 annotation with any other value. `Closed` is final: an incident closed one way
 keeps its record when the annotation changes later.
 
-The annotation alone does not say who closed: a person can close an incident
-that carries it, one the writer annotated in a race with their Close, or one
-copied from another incident. So it counts only when the field managers that
-own `spec.closed` in `metadata.managedFields` all own the annotation too:
-whoever set `closed` also set the reason. The apiserver gives a field to the
-manager of the write that changed it, so a person's Close is owned by their
-client (`kubectl-edit`, the portal's), and the writer's later patch of the
-same value takes nothing from it. Without `managedFields` that name an owner
-of `spec.closed`, the answer is `user`, as before `analysis-failed` existed.
+An annotation carries no identity, so the chart renders a
+ValidatingAdmissionPolicy (`<release>-closed-reason`, with a binding of the
+same name, `failurePolicy: Fail`) that refuses every user not listed in
+`closedReason.writers` to add, change or remove the annotation: on create, on
+update and patch, and on every subresource of incidents. A person with edit
+rights on incidents cannot make a close look like the writer's; they can
+still close an incident, edit anything else, and leave the annotation as it
+is. The controller believes the annotation only when all of these hold:
 
-Field managers are names clients choose, not identities: a person who writes
-both fields in one write, or under the writer's manager name, is recorded as
-`analysis-failed`. `resolution.by` is a record, not a grant: anyone who may
-write `spec.closed` may close the incident anyway.
+- `closedReason.writers` is not empty (the chart then gives the controller the
+  fingerprints of the policy and binding it rendered; with no writers it gives
+  none, and nobody may write the annotation);
+- the policy and its binding exist, the binding denies, and both are what the
+  chart rendered (an edited or half-removed policy is as good as none; the
+  controller reads them live when it first sees `spec.closed`, nothing cached);
+- the field managers that own `spec.closed` in `metadata.managedFields` all own
+  the annotation too, so a person's Close of an incident the writer annotated
+  in the meantime stays `user`. The apiserver gives a field to the manager of
+  the write that changed it; without `managedFields` that name an owner of
+  `spec.closed` the answer is `user`.
+
+Otherwise every `spec.closed` is recorded as `user`, whatever the annotation
+says (the controller logs that it did not believe one). This also holds for
+`analysis-failed`, which was believable by managedFields alone before. A name
+in `closedReason.writers` is a user name as the apiserver knows it, for a
+service account `system:serviceaccount:<namespace>:<name>`; the chart derives
+none, so no component's name is fixed in it.
 
 A failed analysis the writer did not close (an older writer, or a refused
 close) stays `Open` with `error` set; a human can close it. An incident with

@@ -40,3 +40,5 @@ jobs:
         run: hack/e2e-apiserver-lookup.sh
       - name: Tenant checks are confined to their namespace, with a planted control
         run: hack/e2e-tenant-confinement.sh
+      - name: Only the configured writers set the closed-reason annotation, with a planted control
+        run: hack/e2e-closed-reason.sh

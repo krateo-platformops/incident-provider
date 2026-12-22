@@ -70,6 +70,13 @@ spec:
               value: {{ include "incident-provider.tenantPolicyHash" . | quote }}
             - name: INCIDENT_PROVIDER_TENANT_BINDING_HASH
               value: {{ include "incident-provider.tenantBindingHash" . | quote }}
+            - name: INCIDENT_PROVIDER_CLOSED_REASON_POLICY
+              value: {{ include "incident-provider.closedReasonPolicyName" . | quote }}
+            {{- /* The fingerprints are given only with writers: without them the annotation is never believed. */}}
+            - name: INCIDENT_PROVIDER_CLOSED_REASON_POLICY_HASH
+              value: {{ ternary (include "incident-provider.closedReasonPolicyHash" .) "" (not (empty .Values.closedReason.writers)) | quote }}
+            - name: INCIDENT_PROVIDER_CLOSED_REASON_BINDING_HASH
+              value: {{ ternary (include "incident-provider.closedReasonBindingHash" .) "" (not (empty .Values.closedReason.writers)) | quote }}
             - name: INCIDENT_PROVIDER_TENANT_GROUP_PREFIX
               value: {{ .Values.checks.tenant.subjectGroupPrefix | quote }}
             - name: INCIDENT_PROVIDER_TENANT_IDENTITY_GRACE

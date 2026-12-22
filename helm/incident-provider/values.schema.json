@@ -59,6 +59,18 @@
         "createRecordsNamespace": { "type": "boolean" }
       }
     },
+    "closedReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "writers": {
+          "type": "array",
+          "description": "User names, as the apiserver knows them, that may add, change or remove the annotation observability.krateo.io/closed-reason on an Incident. Empty: nobody, and the controller never believes the annotation.",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        }
+      }
+    },
     "checks": {
       "type": "object",
       "additionalProperties": false,

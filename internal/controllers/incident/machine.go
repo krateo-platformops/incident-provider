@@ -337,15 +337,16 @@ func setState(inc *v1alpha1.Incident, to v1alpha1.State, why string, at time.Tim
 }
 
 // applySpec applies the human decisions in spec to the status. consumed reports that
-// spec.applied was acted on and must be set back to false.
-func applySpec(inc *v1alpha1.Incident, now time.Time) (changes []change, consumed bool) {
+// spec.applied was acted on and must be set back to false. reasonTrusted says that the
+// closed-reason annotation may be believed (ClosedReasonGuard); without it a close is by user.
+func applySpec(inc *v1alpha1.Incident, now time.Time, reasonTrusted bool) (changes []change, consumed bool) {
 	state := inc.Status.State
 	if inc.Spec.Closed {
 		if state == v1alpha1.StateClosed {
 			return nil, false
 		}
 		c := setState(inc, v1alpha1.StateClosed, "spec.closed", now)
-		inc.Status.Resolution = &v1alpha1.Resolution{By: closedBy(inc), At: metav1.NewTime(now).Rfc3339Copy()}
+		inc.Status.Resolution = &v1alpha1.Resolution{By: closedBy(inc, reasonTrusted), At: metav1.NewTime(now).Rfc3339Copy()}
 		return []change{c}, false
 	}
 	if !inc.Spec.Applied {
@@ -368,6 +369,10 @@ func applySpec(inc *v1alpha1.Incident, now time.Time) (changes []change, consume
 // closedBy is who set spec.closed: analysis-failed or alert-recovered when the writer closed the
 // incident for that reason, user otherwise.
 //
+// The annotation counts only when reasonTrusted: the admission policy that lets only the configured
+// writers touch it is live and unedited (ClosedReasonGuard). Without it, or with no writers
+// configured, every close is user, however the incident is annotated.
+//
 // The writer closes with one object patch that sets spec.closed and the closed-reason annotation
 // (analysis-failed: its analysis failed; alert-recovered: the Alert has been OK for its grace). The annotation alone does not say who closed: a person
 // may close an incident that carries it (one copied from another incident, or one the writer
@@ -382,7 +387,10 @@ func applySpec(inc *v1alpha1.Incident, now time.Time) (changes []change, consume
 // Field managers are names clients choose, not identities: a person who sets both fields with the
 // writer's manager name is recorded as analysis-failed. resolution.by is a record, not a grant,
 // and anyone who may write spec.closed may close the incident anyway.
-func closedBy(inc *v1alpha1.Incident) v1alpha1.ResolvedBy {
+func closedBy(inc *v1alpha1.Incident, reasonTrusted bool) v1alpha1.ResolvedBy {
+	if !reasonTrusted {
+		return v1alpha1.ResolvedByUser
+	}
 	var by v1alpha1.ResolvedBy
 	switch inc.GetAnnotations()[v1alpha1.AnnotationClosedReason] {
 	case v1alpha1.ClosedReasonAnalysisFailed:

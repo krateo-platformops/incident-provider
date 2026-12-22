@@ -1,0 +1,103 @@
+# Who may write the closed-reason annotation: a ValidatingAdmissionPolicy that lets only
+# closedReason.writers add, change or remove it, and the controller's own wiring to it.
+suite: closed-reason policy
+templates:
+  - templates/closedreason.yaml
+  - templates/deployment.yaml
+  - templates/rbac.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+capabilities:
+  majorVersion: 1
+  minorVersion: 36
+tests:
+  - it: renders a policy and a denying binding, failing closed, with no writers (nobody may write it)
+    template: templates/closedreason.yaml
+    asserts:
+      - hasDocuments: {count: 2}
+      - equal: {path: spec.failurePolicy, value: Fail}
+        documentIndex: 0
+      - equal:
+          path: spec.validations[0].expression
+          value: '!variables.changed || request.userInfo.username in []'
+        documentIndex: 0
+      - equal: {path: spec.validationActions, value: [Deny]}
+        documentIndex: 1
+      - equal: {path: spec.policyName, value: incident-provider-closed-reason}
+        documentIndex: 1
+  - it: covers create, update and every subresource of incidents, and nothing else
+    template: templates/closedreason.yaml
+    set:
+      closedReason.writers: ["system:serviceaccount:obs:krateo-alert-provider"]
+    asserts:
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value:
+            - apiGroups: ["observability.krateo.io"]
+              apiVersions: ["*"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["incidents", "incidents/*"]
+              scope: "*"
+        documentIndex: 0
+      - equal: {path: spec.matchConstraints.matchPolicy, value: Equivalent}
+        documentIndex: 0
+      - equal: {path: spec.matchConditions, value: []}
+        documentIndex: 0
+  - it: lets exactly the listed writers through
+    template: templates/closedreason.yaml
+    set:
+      closedReason.writers: ["system:serviceaccount:obs:krateo-alert-provider", "system:serviceaccount:obs:other"]
+    asserts:
+      - equal:
+          path: spec.validations[0].expression
+          value: '!variables.changed || request.userInfo.username in ["system:serviceaccount:obs:krateo-alert-provider","system:serviceaccount:obs:other"]'
+        documentIndex: 0
+  - it: treats add, change and remove as a change
+    template: templates/closedreason.yaml
+    asserts:
+      - equal:
+          path: spec.variables[2].expression
+          value: 'variables.newHas != variables.oldHas || (variables.newHas && object.metadata.annotations["observability.krateo.io/closed-reason"] != oldObject.metadata.annotations["observability.krateo.io/closed-reason"])'
+        documentIndex: 0
+  - it: gives the controller no fingerprints without writers, so it believes nothing
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_CLOSED_REASON_POLICY_HASH, value: ""}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_CLOSED_REASON_BINDING_HASH, value: ""}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: INCIDENT_PROVIDER_CLOSED_REASON_POLICY, value: incident-provider-closed-reason}
+  - it: gives the controller the fingerprints of what it rendered, with writers
+    template: templates/deployment.yaml
+    set:
+      closedReason.writers: ["system:serviceaccount:obs:krateo-alert-provider"]
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].env[?(@.name=="INCIDENT_PROVIDER_CLOSED_REASON_POLICY_HASH")].value
+          pattern: "^[0-9a-f]{64}$"
+  - it: lets the controller read this policy and binding, by name
+    template: templates/rbac.yaml
+    documentSelector:
+      path: kind
+      value: ClusterRole
+      skipEmptyTemplates: true
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["admissionregistration.k8s.io"]
+            resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+            resourceNames: ["incident-provider-tenant-bindings", "incident-provider-closed-reason"]
+            verbs: ["get"]
+        any: true
+  - it: refuses a writers value that is not a list of names
+    template: templates/closedreason.yaml
+    set:
+      closedReason.writers: [""]
+    asserts:
+      - failedTemplate: {}

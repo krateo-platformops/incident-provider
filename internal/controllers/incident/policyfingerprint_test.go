@@ -72,3 +72,73 @@ func TestChartFingerprintsMatchTheControllers(t *testing.T) {
 		}
 	}
 }
+
+// The same for the closed-reason policy: what the chart renders and what the controller computes
+// from the live object must agree, or the annotation is never believed. Without writers the chart
+// gives the controller no fingerprints (it believes nothing). Skipped without helm.
+func TestClosedReasonChartFingerprintsMatchTheControllers(t *testing.T) {
+	helm, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not installed")
+	}
+	dir := t.TempDir()
+	if out, err := exec.Command("cp", "-R", filepath.Join("..", "..", "..", "helm", "incident-provider"), dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	chart := filepath.Join(dir, "incident-provider")
+	cy, _ := os.ReadFile(filepath.Join(chart, "Chart.yaml"))
+	if err := os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte(strings.ReplaceAll(string(cy), "CHART_VERSION", "0.0.0")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, writers := range []string{"", "{system:serviceaccount:obs:krateo-alert-provider}", "{system:serviceaccount:obs:a,system:serviceaccount:obs:b}"} {
+		args := []string{"template", "ip", chart, "--kube-version", "1.36.0", "-s", "templates/closedreason.yaml", "-s", "templates/deployment.yaml"}
+		if writers != "" {
+			args = append(args, "--set", "closedReason.writers="+writers)
+		}
+		out, err := exec.Command(helm, args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("helm template: %v: %s", err, out)
+		}
+		var p admissionregistrationv1.ValidatingAdmissionPolicy
+		var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+		var envP, envB string
+		for _, doc := range strings.Split(string(out), "\n---\n") {
+			switch {
+			case strings.Contains(doc, "\nkind: ValidatingAdmissionPolicyBinding"):
+				if err := yaml.Unmarshal([]byte(doc), &b); err != nil {
+					t.Fatal(err)
+				}
+			case strings.Contains(doc, "\nkind: ValidatingAdmissionPolicy"):
+				if err := yaml.Unmarshal([]byte(doc), &p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lines := strings.Split(doc, "\n")
+			for i, l := range lines {
+				val := func() string {
+					return strings.Trim(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[i+1]), "value:")), `"`)
+				}
+				if strings.Contains(l, "name: INCIDENT_PROVIDER_CLOSED_REASON_POLICY_HASH") {
+					envP = val()
+				}
+				if strings.Contains(l, "name: INCIDENT_PROVIDER_CLOSED_REASON_BINDING_HASH") {
+					envB = val()
+				}
+			}
+		}
+		pf, bf := PolicyFingerprint(&p), BindingFingerprint(&b)
+		if p.Annotations["observability.krateo.io/spec-hash"] != pf || b.Annotations["observability.krateo.io/spec-hash"] != bf {
+			t.Errorf("writers %q: the annotations differ from the controller's fingerprints (policy %s vs %s, binding %s vs %s)",
+				writers, p.Annotations["observability.krateo.io/spec-hash"], pf, b.Annotations["observability.krateo.io/spec-hash"], bf)
+		}
+		if writers == "" {
+			if envP != "" || envB != "" {
+				t.Errorf("no writers: the deployment gives the fingerprints %q, %q; it must give none", envP, envB)
+			}
+			continue
+		}
+		if envP != pf || envB != bf {
+			t.Errorf("writers %q: env %s/%s, controller %s/%s", writers, envP, envB, pf, bf)
+		}
+	}
+}

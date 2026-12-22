@@ -45,10 +45,11 @@ rules:
     resourceNames: ["incidentapply-requested-by"]
     verbs: ["get"]
   # The policy that confines the RoleBinding writes above, and its binding, read live before every
-  # tenant identity is made: without both, no tenant check runs.
+  # tenant identity is made: without both, no tenant check runs. The closed-reason policy is read the
+  # same way before the closed-reason annotation is believed.
   - apiGroups: ["admissionregistration.k8s.io"]
     resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
-    resourceNames: [{{ printf "%s-tenant-bindings" (include "incident-provider.name" .) | quote }}]
+    resourceNames: [{{ printf "%s-tenant-bindings" (include "incident-provider.name" .) | quote }}, {{ include "incident-provider.closedReasonPolicyName" . | quote }}]
     verbs: ["get"]
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]

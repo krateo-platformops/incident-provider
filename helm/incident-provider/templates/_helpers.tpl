@@ -138,6 +138,47 @@ that the live object, which the API server defaults, can be fingerprinted field 
 {{- end }}
 
 {{/*
+The policy on the closed-reason annotation. The controller records resolution.by analysis-failed or
+alert-recovered when spec.closed comes with observability.krateo.io/closed-reason, and an annotation
+carries no identity, so this policy lets only the users in closedReason.writers add, change or remove
+it, on create, update, patch and every subresource. Nobody else can: with the list empty, nobody may.
+The controller trusts the annotation only while the live policy and binding match the fingerprints
+below (internal/controllers/incident/closedreason.go) and the list is not empty.
+Same rule as the tenant policy: the spec is built once, hashed here, and compared by the controller.
+*/}}
+{{- define "incident-provider.closedReasonPolicyName" -}}
+{{- printf "%s-closed-reason" (include "incident-provider.name" .) -}}
+{{- end }}
+
+{{- define "incident-provider.closedReasonPolicySpec" -}}
+{{- $key := "observability.krateo.io/closed-reason" }}
+{{- $writers := (.Values.closedReason.writers | default list) }}
+{{- $spec := dict
+  "failurePolicy" "Fail"
+  "matchPolicy" "Equivalent"
+  "resourceRules" (list (dict "apiGroups" (list "observability.krateo.io") "apiVersions" (list "*") "operations" (list "CREATE" "UPDATE") "resources" (list "incidents" "incidents/*") "scope" "*"))
+  "matchConditions" (list)
+  "variables" (list
+    (dict "name" "newHas" "expression" (printf "has(object.metadata.annotations) && %s in object.metadata.annotations" ($key | quote)))
+    (dict "name" "oldHas" "expression" (printf "request.operation == 'UPDATE' && oldObject != null && has(oldObject.metadata.annotations) && %s in oldObject.metadata.annotations" ($key | quote)))
+    (dict "name" "changed" "expression" (printf "variables.newHas != variables.oldHas || (variables.newHas && object.metadata.annotations[%s] != oldObject.metadata.annotations[%s])" ($key | quote) ($key | quote))))
+  "validations" (list
+    (dict "expression" (printf "!variables.changed || request.userInfo.username in %s" ($writers | toJson)) "message" "the annotation observability.krateo.io/closed-reason may be added, changed or removed only by the users in closedReason.writers")) }}
+{{- $spec | toJson -}}
+{{- end }}
+
+{{- define "incident-provider.closedReasonBindingSpec" -}}
+{{- dict "policyName" (include "incident-provider.closedReasonPolicyName" .) "validationActions" (list "Deny") | toJson -}}
+{{- end }}
+
+{{- define "incident-provider.closedReasonPolicyHash" -}}
+{{- include "incident-provider.closedReasonPolicySpec" . | sha256sum -}}
+{{- end }}
+{{- define "incident-provider.closedReasonBindingHash" -}}
+{{- include "incident-provider.closedReasonBindingSpec" . | sha256sum -}}
+{{- end }}
+
+{{/*
 The records namespace holds the output of tenant applies. It must be one tenants cannot reach: not the
 release namespace, not the checks namespace, not a platform namespace, and matching none of
 checks.tenant.namespacePatterns. The controller refuses to start on the same grounds.

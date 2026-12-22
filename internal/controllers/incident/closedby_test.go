@@ -91,7 +91,7 @@ func TestClosedBy(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := closedBy(tc.inc); got != tc.want {
+			if got := closedBy(tc.inc, true); got != tc.want {
 				t.Errorf("closedBy = %q, want %q", got, tc.want)
 			}
 		})
@@ -102,6 +102,20 @@ func TestClosedBy(t *testing.T) {
 // apiserver's own managedFields code, so the ownership closedBy reads is what the apiserver
 // records: a merge patch owns the fields it changes, and a patch of an unchanged value takes
 // nothing.
+// TestClosedByUntrusted: whatever the annotation and managedFields say, a close is by user while the
+// annotation is not believed (no writers, or the admission policy is missing, edited or not denying).
+func TestClosedByUntrusted(t *testing.T) {
+	for _, reason := range []string{v1alpha1.ClosedReasonAnalysisFailed, v1alpha1.ClosedReasonAlertRecovered} {
+		inc := newIncident(v1alpha1.StateOpen, closedWith(reason, entry(writerManager, "", fieldsClosedReason)))
+		if got := closedBy(inc, true); got == v1alpha1.ResolvedByUser {
+			t.Fatalf("planted control: %s by the writer is not recorded when trusted (got %q)", reason, got)
+		}
+		if got := closedBy(inc, false); got != v1alpha1.ResolvedByUser {
+			t.Errorf("%s, not believed: closedBy = %q, want user", reason, got)
+		}
+	}
+}
+
 func TestClosedByAfterRealWrites(t *testing.T) {
 	failedPatch := `{"metadata":{"annotations":{"observability.krateo.io/closed-reason":"analysis-failed"}},"spec":{"closed":true}}`
 	recoveredPatch := `{"metadata":{"annotations":{"observability.krateo.io/closed-reason":"alert-recovered"}},"spec":{"closed":true}}`
@@ -146,10 +160,10 @@ func TestClosedByAfterRealWrites(t *testing.T) {
 			if err := kube.Get(ctx, client.ObjectKeyFromObject(inc), inc); err != nil {
 				t.Fatal(err)
 			}
-			if got := closedBy(inc); got != tc.want {
+			if got := closedBy(inc, true); got != tc.want {
 				t.Errorf("closedBy = %q, want %q; managedFields:\n%s", got, tc.want, describe(inc.ManagedFields))
 			}
-			applySpec(inc, t0.Add(time.Minute))
+			applySpec(inc, t0.Add(time.Minute), true)
 			if r := inc.Status.Resolution; inc.Status.State != v1alpha1.StateClosed || r == nil || r.By != tc.want {
 				t.Errorf("after applySpec: state %q, resolution %+v, want Closed by %q", inc.Status.State, r, tc.want)
 			}
