@@ -32,6 +32,8 @@ sets its default. The chart sets them from its values.
 | `-sync` | `SYNC_PERIOD` | `1h` | informer resync period |
 | `-max-reconcile-rate` | `MAX_RECONCILE_RATE` | `5` | concurrent reconciles |
 | `-leader-election` | `LEADER_ELECTION` | `false` | leader election, Lease `incident-provider.observability.krateo.io` |
+| `-closed-reason-policy` | `CLOSED_REASON_POLICY` | none | name of the ValidatingAdmissionPolicy and binding that let only `closedReason.writers` write the closed-reason annotation |
+| `-closed-reason-policy-hash`, `-closed-reason-binding-hash` | `CLOSED_REASON_POLICY_HASH`, `CLOSED_REASON_BINDING_HASH` | none | fingerprints of that policy and binding as the chart rendered them. Empty (the chart gives none without writers): the annotation is never believed. The live objects must match |
 | `-timeout` | `TIMEOUT` | `1m` | timeout of one reconcile |
 | `-global-reconcile-rate` | `GLOBAL_RECONCILE_RATE` | `20` | reconciles per second across all incidents (a token bucket, bursts of 10×); a failed reconcile backs off per incident, 1 s to 60 s |
 
@@ -91,6 +93,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.tenant.subjectGroupPrefix` | empty | adds Group `<prefix><namespace>` to each tenant RoleBinding |
 | `checks.tenant.namespacePatterns` | empty | regular expressions of the namespaces tenants get; `apply.recordsNamespace` may match none |
 | `checks.tenant.identityGrace` | `24h` | how long a tenant namespace keeps its identity after its last live confined incident |
+| `closedReason.writers` | `[]` | user names that may add, change or remove the annotation `observability.krateo.io/closed-reason` on an Incident (a service account is `system:serviceaccount:<namespace>:<name>`). Empty: no policy is installed, nothing is blocked, and `resolution.by` is never `analysis-failed` or `alert-recovered`: set it to keep `analysis-failed` and to get `alert-recovered`. See [overview](./overview.md#closed-by-the-writer) |
 | `checks.imagePullSecrets`, `resources`, `podSecurityContext`, `nodeSelector`, `tolerations` | | the check pod template |
 | `checks.networkPolicy.enabled` | `true` | the check NetworkPolicy |
 | `checks.networkPolicy.apiServerEgress` | `address` | how the policy names the apiserver: `address`, `port`, `external` or `cilium` |

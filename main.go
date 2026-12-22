@@ -68,6 +68,9 @@ func main() {
 	tenantPolicy := flag.String("tenant-policy", env.String(envKey("TENANT_POLICY"), ""), "Name of the ValidatingAdmissionPolicy and binding that confine the controller's RoleBinding writes; tenant checks run only while both exist.")
 	tenantPolicyHash := flag.String("tenant-policy-hash", env.String(envKey("TENANT_POLICY_HASH"), ""), "Fingerprint of the admission policy the chart rendered; the live policy must match.")
 	tenantBindingHash := flag.String("tenant-binding-hash", env.String(envKey("TENANT_BINDING_HASH"), ""), "Fingerprint of the admission policy binding the chart rendered; the live binding must match.")
+	closedReasonPolicy := flag.String("closed-reason-policy", env.String(envKey("CLOSED_REASON_POLICY"), ""), "Name of the ValidatingAdmissionPolicy and binding that let only closedReason.writers touch the closed-reason annotation; the annotation is believed only while both are live and match the hashes.")
+	closedReasonPolicyHash := flag.String("closed-reason-policy-hash", env.String(envKey("CLOSED_REASON_POLICY_HASH"), ""), "Fingerprint of that policy as the chart rendered it; empty (no writers configured): the annotation is never believed.")
+	closedReasonBindingHash := flag.String("closed-reason-binding-hash", env.String(envKey("CLOSED_REASON_BINDING_HASH"), ""), "Fingerprint of that policy's binding as the chart rendered it.")
 	releaseNamespace := flag.String("release-namespace", env.String(envKey("RELEASE_NAMESPACE"), ""), "Namespace the controller is installed in; the records namespace may not be it.")
 	tenantNamespacePatterns := flag.String("tenant-namespace-patterns", env.String(envKey("TENANT_NAMESPACE_PATTERNS"), ""), "JSON array of regular expressions of the namespaces tenants get; the records namespace may match none.")
 	tenantGroupPrefix := flag.String("tenant-group-prefix", env.String(envKey("TENANT_GROUP_PREFIX"), ""), "When not empty, the RoleBinding of each tenant namespace also binds the Group <prefix><namespace>.")
@@ -122,12 +125,15 @@ func main() {
 		podTemplate:     *checkPodTemplate,
 		checkReader:     checkreader.Options{Role: *checkReaderRole, TenantRole: *tenantReaderRole, Interval: *checkReaderRefresh, Log: log},
 		incident: incident.Options{
-			Controller:        controllerOptions,
-			TenantRole:        *tenantReaderRole,
-			TenantPolicy:      *tenantPolicy,
-			TenantPolicyHash:  *tenantPolicyHash,
-			TenantBindingHash: *tenantBindingHash,
-			SweepInterval:     *checkReaderRefresh,
+			Controller:              controllerOptions,
+			TenantRole:              *tenantReaderRole,
+			TenantPolicy:            *tenantPolicy,
+			TenantPolicyHash:        *tenantPolicyHash,
+			TenantBindingHash:       *tenantBindingHash,
+			ClosedReasonPolicy:      *closedReasonPolicy,
+			ClosedReasonPolicyHash:  *closedReasonPolicyHash,
+			ClosedReasonBindingHash: *closedReasonBindingHash,
+			SweepInterval:           *checkReaderRefresh,
 			Checks: incident.Config{
 				SettleWindow:   *settleWindow,
 				CheckTimeout:   *checkTimeout,

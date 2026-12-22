@@ -137,6 +137,8 @@ func TestApplySpec(t *testing.T) {
 		inc          *v1alpha1.Incident
 		want         want
 		wantConsumed bool
+		// untrusted: the closed-reason annotation is not to be believed (no live admission policy).
+		untrusted bool
 	}{
 		{name: "closed before the first status write", inc: newIncident("", withSpec(false, true)),
 			want: want{state: v1alpha1.StateClosed, resolution: closedBy, reproduced: metav1.ConditionUnknown}},
@@ -154,6 +156,12 @@ func TestApplySpec(t *testing.T) {
 		{name: "closed by the writer as a failed analysis: analysis-failed", inc: newIncident(v1alpha1.StateAnalyzing,
 			closedWith(v1alpha1.ClosedReasonAnalysisFailed, entry(writerManager, "", fieldsClosedReason))),
 			want: want{state: v1alpha1.StateClosed, resolution: failedBy, reproduced: metav1.ConditionUnknown}},
+		{name: "closed by the writer, but the annotation is not believed (no live policy): user", untrusted: true, inc: newIncident(v1alpha1.StateAnalyzing,
+			closedWith(v1alpha1.ClosedReasonAnalysisFailed, entry(writerManager, "", fieldsClosedReason))),
+			want: want{state: v1alpha1.StateClosed, resolution: closedBy, reproduced: metav1.ConditionUnknown}},
+		{name: "alert-recovered, but the annotation is not believed: user", untrusted: true, inc: newIncident(v1alpha1.StateOpen,
+			closedWith(v1alpha1.ClosedReasonAlertRecovered, entry(writerManager, "", fieldsClosedReason))),
+			want: want{state: v1alpha1.StateClosed, resolution: closedBy, reproduced: metav1.ConditionUnknown}},
 		{name: "closed by a person on an incident the writer annotated: user", inc: newIncident(v1alpha1.StateOpen,
 			closedWith(v1alpha1.ClosedReasonAnalysisFailed, entry(writerManager, "", fieldsReason), entry(personManager, "", fieldsClosed))),
 			want: want{state: v1alpha1.StateClosed, resolution: closedBy, reproduced: metav1.ConditionUnknown}},
@@ -189,7 +197,7 @@ func TestApplySpec(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, consumed := applySpec(tc.inc, now)
+			_, consumed := applySpec(tc.inc, now, !tc.untrusted)
 			if consumed != tc.wantConsumed {
 				t.Errorf("consumed = %v, want %v", consumed, tc.wantConsumed)
 			}
@@ -449,7 +457,7 @@ func TestLifecycle(t *testing.T) {
 	step(ver(1, 7*time.Minute), v1alpha1.StateOpen)      // window over: the fix did not hold
 
 	inc.Spec.Applied = true
-	if _, consumed := applySpec(inc, t0.Add(8*time.Minute)); !consumed || inc.Status.State != v1alpha1.StateVerifying {
+	if _, consumed := applySpec(inc, t0.Add(8*time.Minute), false); !consumed || inc.Status.State != v1alpha1.StateVerifying {
 		t.Fatalf("spec.applied: consumed %v, state %s", consumed, inc.Status.State)
 	}
 	step(ver(0, 9*time.Minute), v1alpha1.StateResolved)
@@ -637,11 +645,11 @@ func TestSyncChecksUnknown(t *testing.T) {
 		{name: "a stopped verify stays stopped", inc: newIncident(v1alpha1.StateVerifying, withVerifyingSince(0), stoppedOn(v1alpha1.ScriptVerify)),
 			want: metav1.ConditionTrue, wantNext: ""},
 		{name: "spec.applied moves a stopped Open incident to Verifying, and verify runs", inc: newIncident(v1alpha1.StateOpen, withSpec(true, false), stoppedOn(v1alpha1.ScriptPrecondition)),
-			before: func(i *v1alpha1.Incident) { applySpec(i, now) }, want: metav1.ConditionFalse, wantNext: v1alpha1.ScriptVerify},
+			before: func(i *v1alpha1.Incident) { applySpec(i, now, false) }, want: metav1.ConditionFalse, wantNext: v1alpha1.ScriptVerify},
 		{name: "spec.applied again restarts a stopped verify", inc: newIncident(v1alpha1.StateVerifying, withSpec(true, false), withVerifyingSince(0), stoppedOn(v1alpha1.ScriptVerify)),
-			before: func(i *v1alpha1.Incident) { applySpec(i, now) }, want: metav1.ConditionFalse, wantNext: v1alpha1.ScriptVerify},
+			before: func(i *v1alpha1.Incident) { applySpec(i, now, false) }, want: metav1.ConditionFalse, wantNext: v1alpha1.ScriptVerify},
 		{name: "spec.closed clears it", inc: newIncident(v1alpha1.StateOpen, withSpec(false, true), stoppedOn(v1alpha1.ScriptPrecondition)),
-			before: func(i *v1alpha1.Incident) { applySpec(i, now) }, want: metav1.ConditionFalse, wantNext: ""},
+			before: func(i *v1alpha1.Incident) { applySpec(i, now, false) }, want: metav1.ConditionFalse, wantNext: ""},
 		{name: "a reanalysis clears lastChecks: the new precondition runs", inc: newIncident(v1alpha1.StateOpen, withChecksUnknown(v1alpha1.ReasonPreconditionNoVerdict)),
 			want: metav1.ConditionFalse, wantNext: v1alpha1.ScriptPrecondition},
 		{name: "back in Analyzing for a reanalysis", inc: newIncident(v1alpha1.StateAnalyzing, stoppedOn(v1alpha1.ScriptPrecondition)),

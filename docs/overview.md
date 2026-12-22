@@ -54,7 +54,7 @@ Open, Verifying ──Alert deleted──▶ Closed
 | `Verifying` | `Resolved` | verify exit `0`, at any time |
 | `Verifying` | `Open` | verify exit `1` once the settle window has passed |
 | `Open`, `Verifying` | `Analyzing` | `spec.reanalysis`, which the writer consumes: it clears the analysis and the checks' results and runs the analysis again |
-| any | `Closed` | `spec.closed: true`: `resolution.by: user`, or `analysis-failed` when the writer closed a failed analysis (see [Closed by the writer](#closed-by-the-writer)) |
+| any | `Closed` | `spec.closed: true`: `resolution.by: user`, or `analysis-failed` or `alert-recovered` when the writer closed it for that reason (see [Closed by the writer](#closed-by-the-writer)) |
 | `Open`, `Verifying` | `Closed` | the Alert in `spec.alertRef` NotFound for the alert-gone grace (10 minutes by default): `resolution.by: alert-gone` |
 
 The settle window (5 minutes by default) gives a fix time to take effect. It
@@ -122,26 +122,58 @@ nothing.
 
 ### Closed by the writer
 
-The writer closes an incident whose analysis failed (no scripts that can run)
-with one object patch: `spec.closed: true` and the annotation
-`observability.krateo.io/closed-reason: analysis-failed`. The controller
-records `resolution.by: analysis-failed` for it, `user` for any other
-`spec.closed`.
+The writer closes an incident in two cases, each with one object patch that sets
+`spec.closed: true` and the annotation `observability.krateo.io/closed-reason`:
 
-The annotation alone does not say who closed: a person can close an incident
-that carries it, one the writer annotated in a race with their Close, or one
-copied from another incident. So it counts only when the field managers that
-own `spec.closed` in `metadata.managedFields` all own the annotation too:
-whoever set `closed` also set the reason. The apiserver gives a field to the
-manager of the write that changed it, so a person's Close is owned by their
-client (`kubectl-edit`, the portal's), and the writer's later patch of the
-same value takes nothing from it. Without `managedFields` that name an owner
-of `spec.closed`, the answer is `user`, as before `analysis-failed` existed.
+- `analysis-failed`: its analysis failed (no scripts that can run).
+- `alert-recovered`: the incident has no analysis to verify, and its Alert has
+  been OK for the writer's grace. The writer decides; this controller only
+  records it. Critical incidents are left to a person: the admission policy
+  below also refuses, for the writers too, an `alert-recovered` close unless
+  `status.severity` and the label `observability.krateo.io/severity` are both
+  High, Medium or Low (Critical, an unknown value and none count as Critical).
 
-Field managers are names clients choose, not identities: a person who writes
-both fields in one write, or under the writer's manager name, is recorded as
-`analysis-failed`. `resolution.by` is a record, not a grant: anyone who may
-write `spec.closed` may close the incident anyway.
+The controller records `resolution.by: analysis-failed` or `alert-recovered` for
+the matching annotation, `user` for any other `spec.closed`, including an
+annotation with any other value. `Closed` is final: an incident closed one way
+keeps its record when the annotation changes later.
+
+An annotation carries no identity, so the chart renders a
+ValidatingAdmissionPolicy (`<release>-closed-reason`, with a binding of the
+same name, `failurePolicy: Fail`) that refuses every user not listed in
+`closedReason.writers` to add, change or remove the annotation: on create, on
+update and patch, and on every subresource of incidents. A person with edit
+rights on incidents cannot make a close look like the writer's; they can
+still close an incident, edit anything else, and leave the annotation as it
+is. The controller believes the annotation only when all of these hold:
+
+- `closedReason.writers` is not empty (the chart then renders the policy and
+  binding and gives the controller their fingerprints; with no writers it
+  renders neither, blocks nothing, and gives none);
+- the policy and its binding exist, the binding denies, and both are what the
+  chart rendered (an edited or half-removed policy is as good as none; the
+  controller reads them live when it first sees `spec.closed`, nothing cached).
+  A policy that cannot be read (time-out, API server restarting) is not "none":
+  the reconcile fails and is retried. A policy that differs from this chart's
+  fingerprints (an upgrade changing the writers, the old pod still running) holds
+  an annotated close for up to five minutes before it is recorded as `user`;
+- the annotation exists only together with the close: the policy lets a writer add or
+  change it only in the request that turns `spec.closed` from false to true (never on
+  its own, never after the close), refuses to close an incident that already carries
+  it (the CRD already refuses to turn `spec.closed` off). Annotation plus `spec.closed` therefore means a writer closed it;
+  a field-manager name is chosen by the client and decides nothing here;
+- the field managers that own `spec.closed` in `metadata.managedFields` all own
+  the annotation too, so a person's Close of an incident the writer annotated
+  in the meantime stays `user`. The apiserver gives a field to the manager of
+  the write that changed it; without `managedFields` that name an owner of
+  `spec.closed` the answer is `user`.
+
+Otherwise every `spec.closed` is recorded as `user`, whatever the annotation
+says (the controller logs that it did not believe one). This also holds for
+`analysis-failed`, which was believable by managedFields alone before. A name
+in `closedReason.writers` is a user name as the apiserver knows it, for a
+service account `system:serviceaccount:<namespace>:<name>`; the chart derives
+none, so no component's name is fixed in it.
 
 A failed analysis the writer did not close (an older writer, or a refused
 close) stays `Open` with `error` set; a human can close it. An incident with

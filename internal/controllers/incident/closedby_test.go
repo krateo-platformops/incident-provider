@@ -46,6 +46,7 @@ func closedWith(reason string, mf ...metav1.ManagedFieldsEntry) incOpt {
 
 func TestClosedBy(t *testing.T) {
 	failed := v1alpha1.ClosedReasonAnalysisFailed
+	recovered := v1alpha1.ClosedReasonAlertRecovered
 	cases := []struct {
 		name string
 		inc  *v1alpha1.Incident
@@ -57,6 +58,19 @@ func TestClosedBy(t *testing.T) {
 			inc: newIncident(v1alpha1.StateOpen, closedWith(failed, entry(writerManager, "", fieldsReason),
 				metav1.ManagedFieldsEntry{Manager: writerManager, Operation: metav1.ManagedFieldsOperationApply, FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fieldsClosed)}})),
 			want: v1alpha1.ResolvedByAnalysisFailed},
+		{name: "the writer closed an incident whose alert recovered in one patch: alert-recovered",
+			inc: newIncident(v1alpha1.StateOpen, closedWith(recovered, entry(writerManager, "", fieldsClosedReason))), want: v1alpha1.ResolvedByAlertRecovered},
+		{name: "the writer annotated alert-recovered, then closed: alert-recovered",
+			inc: newIncident(v1alpha1.StateOpen, closedWith(recovered, entry(writerManager, "", fieldsReason),
+				metav1.ManagedFieldsEntry{Manager: writerManager, Operation: metav1.ManagedFieldsOperationApply, FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fieldsClosed)}})),
+			want: v1alpha1.ResolvedByAlertRecovered},
+		{name: "a person closed an incident the writer had annotated alert-recovered: user",
+			inc:  newIncident(v1alpha1.StateOpen, closedWith(recovered, entry(writerManager, "", fieldsReason), entry(personManager, "", fieldsClosed))),
+			want: v1alpha1.ResolvedByUser},
+		{name: "alert-recovered without managedFields: user",
+			inc: newIncident(v1alpha1.StateOpen, closedWith(recovered)), want: v1alpha1.ResolvedByUser},
+		{name: "a value that only looks like a reason: user",
+			inc: newIncident(v1alpha1.StateOpen, closedWith("Alert-Recovered", entry(writerManager, "", fieldsClosedReason))), want: v1alpha1.ResolvedByUser},
 		{name: "a person closed, no annotation: user",
 			inc: newIncident(v1alpha1.StateOpen, closedWith("", entry(personManager, "", fieldsClosed))), want: v1alpha1.ResolvedByUser},
 		{name: "a person closed an incident the writer had annotated: user",
@@ -65,6 +79,14 @@ func TestClosedBy(t *testing.T) {
 		{name: "spec.closed co-owned by the writer and a person: user",
 			inc:  newIncident(v1alpha1.StateOpen, closedWith(failed, entry(writerManager, "", fieldsClosedReason), entry(personManager, "", fieldsClosed))),
 			want: v1alpha1.ResolvedByUser},
+		// closedBy reads field-manager names, and a client chooses its name. A person who closes with the writer's
+		// name owns spec.closed as the writer does, and when the annotation was already there (written by the writer
+		// alone) the answer is the writer's. closedBy cannot tell them apart: the admission policy makes that state
+		// impossible (the annotation exists only in the request that closes, by a configured writer), and this case
+		// is why it must (hack/e2e-closed-reason.sh, "the annotation only with the close").
+		{name: "a person closing with the writer's own manager name an incident the writer annotated alone: the writer's (the policy forbids that state)",
+			inc:  newIncident(v1alpha1.StateOpen, closedWith(v1alpha1.ClosedReasonAlertRecovered, entry(writerManager, "", fieldsReason), entry(writerManager, "", fieldsClosed))),
+			want: v1alpha1.ResolvedByAlertRecovered},
 		{name: "another closed reason: user",
 			inc: newIncident(v1alpha1.StateOpen, closedWith("superseded", entry(writerManager, "", fieldsClosedReason))), want: v1alpha1.ResolvedByUser},
 		{name: "no managedFields: user",
@@ -77,7 +99,7 @@ func TestClosedBy(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := closedBy(tc.inc); got != tc.want {
+			if got := closedBy(tc.inc, true); got != tc.want {
 				t.Errorf("closedBy = %q, want %q", got, tc.want)
 			}
 		})
@@ -88,8 +110,23 @@ func TestClosedBy(t *testing.T) {
 // apiserver's own managedFields code, so the ownership closedBy reads is what the apiserver
 // records: a merge patch owns the fields it changes, and a patch of an unchanged value takes
 // nothing.
+// TestClosedByUntrusted: whatever the annotation and managedFields say, a close is by user while the
+// annotation is not believed (no writers, or the admission policy is missing, edited or not denying).
+func TestClosedByUntrusted(t *testing.T) {
+	for _, reason := range []string{v1alpha1.ClosedReasonAnalysisFailed, v1alpha1.ClosedReasonAlertRecovered} {
+		inc := newIncident(v1alpha1.StateOpen, closedWith(reason, entry(writerManager, "", fieldsClosedReason)))
+		if got := closedBy(inc, true); got == v1alpha1.ResolvedByUser {
+			t.Fatalf("planted control: %s by the writer is not recorded when trusted (got %q)", reason, got)
+		}
+		if got := closedBy(inc, false); got != v1alpha1.ResolvedByUser {
+			t.Errorf("%s, not believed: closedBy = %q, want user", reason, got)
+		}
+	}
+}
+
 func TestClosedByAfterRealWrites(t *testing.T) {
 	failedPatch := `{"metadata":{"annotations":{"observability.krateo.io/closed-reason":"analysis-failed"}},"spec":{"closed":true}}`
+	recoveredPatch := `{"metadata":{"annotations":{"observability.krateo.io/closed-reason":"alert-recovered"}},"spec":{"closed":true}}`
 	closePatch := `{"spec":{"closed":true}}`
 	reasonPatch := `{"metadata":{"annotations":{"observability.krateo.io/closed-reason":"analysis-failed"}}}`
 	type write struct{ manager, patch string }
@@ -99,6 +136,9 @@ func TestClosedByAfterRealWrites(t *testing.T) {
 		want   v1alpha1.ResolvedBy
 	}{
 		{name: "the writer closes a failed analysis: analysis-failed", writes: []write{{writerManager, failedPatch}}, want: v1alpha1.ResolvedByAnalysisFailed},
+		{name: "the writer closes an incident whose alert recovered: alert-recovered", writes: []write{{writerManager, recoveredPatch}}, want: v1alpha1.ResolvedByAlertRecovered},
+		{name: "a person closes first, then the writer's alert-recovered close lands: user",
+			writes: []write{{personManager, closePatch}, {writerManager, recoveredPatch}}, want: v1alpha1.ResolvedByUser},
 		{name: "a person closes: user", writes: []write{{personManager, closePatch}}, want: v1alpha1.ResolvedByUser},
 		{name: "a person closes first, then the writer's close lands: user",
 			writes: []write{{personManager, closePatch}, {writerManager, failedPatch}}, want: v1alpha1.ResolvedByUser},
@@ -128,10 +168,10 @@ func TestClosedByAfterRealWrites(t *testing.T) {
 			if err := kube.Get(ctx, client.ObjectKeyFromObject(inc), inc); err != nil {
 				t.Fatal(err)
 			}
-			if got := closedBy(inc); got != tc.want {
+			if got := closedBy(inc, true); got != tc.want {
 				t.Errorf("closedBy = %q, want %q; managedFields:\n%s", got, tc.want, describe(inc.ManagedFields))
 			}
-			applySpec(inc, t0.Add(time.Minute))
+			applySpec(inc, t0.Add(time.Minute), true)
 			if r := inc.Status.Resolution; inc.Status.State != v1alpha1.StateClosed || r == nil || r.By != tc.want {
 				t.Errorf("after applySpec: state %q, resolution %+v, want Closed by %q", inc.Status.State, r, tc.want)
 			}

@@ -138,6 +138,69 @@ that the live object, which the API server defaults, can be fingerprinted field 
 {{- end }}
 
 {{/*
+The policy on the closed-reason annotation. The controller records resolution.by analysis-failed or
+alert-recovered when spec.closed comes with observability.krateo.io/closed-reason, and an annotation
+carries no identity, so this policy lets only the users in closedReason.writers add, change or remove
+it, on create, update, patch and every subresource. The policy is rendered only with a non-empty list: without
+writers nothing is blocked and the controller believes no annotation.
+The annotation exists only together with the close: it may be added or changed only in the request that turns
+spec.closed from false to true, so annotation plus closed always means a configured writer closed the incident,
+whatever field manager anyone used (a field manager is a name a client chooses). A close of an incident that already
+carries the annotation from before is refused (a writer removes it first). Reopening needs no rule: the CRD refuses to
+turn spec.closed off.
+It also refuses, for the writers too, a close with the value alert-recovered (the annotation set to it, or
+spec.closed turned on while it is there) unless status.severity and the label observability.krateo.io/severity
+are both High, Medium or Low: a Critical incident, one with an unknown severity and one with none are never
+closed because their alert recovered; a person closes them. The rule is here and not only in the writer, so a
+writer with a fault, or a stolen writer credential, cannot close a Critical incident that way.
+The controller trusts the annotation only while the live policy and binding match the fingerprints
+below (internal/controllers/incident/closedreason.go) and the list is not empty.
+Same rule as the tenant policy: the spec is built once, hashed here, and compared by the controller.
+*/}}
+{{- define "incident-provider.closedReasonPolicyName" -}}
+{{- printf "%s-closed-reason" (include "incident-provider.name" .) -}}
+{{- end }}
+
+{{- define "incident-provider.closedReasonPolicySpec" -}}
+{{- $key := "observability.krateo.io/closed-reason" }}
+{{- $sevKey := "observability.krateo.io/severity" }}
+{{- $writers := (.Values.closedReason.writers | default list) }}
+{{- $spec := dict
+  "failurePolicy" "Fail"
+  "matchPolicy" "Equivalent"
+  "resourceRules" (list (dict "apiGroups" (list "observability.krateo.io") "apiVersions" (list "*") "operations" (list "CREATE" "UPDATE") "resources" (list "incidents" "incidents/*") "scope" "*"))
+  "matchConditions" (list)
+  "variables" (list
+    (dict "name" "newHas" "expression" (printf "has(object.metadata.annotations) && %s in object.metadata.annotations" ($key | quote)))
+    (dict "name" "oldHas" "expression" (printf "request.operation == 'UPDATE' && oldObject != null && has(oldObject.metadata.annotations) && %s in oldObject.metadata.annotations" ($key | quote)))
+    (dict "name" "changed" "expression" (printf "variables.newHas != variables.oldHas || (variables.newHas && object.metadata.annotations[%s] != oldObject.metadata.annotations[%s])" ($key | quote) ($key | quote)))
+    (dict "name" "sevStatus" "expression" "has(object.status) && has(object.status.severity) ? string(object.status.severity) : ''")
+    (dict "name" "sevLabel" "expression" (printf "has(object.metadata.labels) && %s in object.metadata.labels ? string(object.metadata.labels[%s]) : ''" ($sevKey | quote) ($sevKey | quote)))
+    (dict "name" "sevKnownBelowCritical" "expression" "variables.sevStatus in ['High', 'Medium', 'Low'] && variables.sevLabel in ['High', 'Medium', 'Low']")
+    (dict "name" "oldClosed" "expression" "request.operation == 'UPDATE' && oldObject != null && has(oldObject.spec) && has(oldObject.spec.closed) && oldObject.spec.closed")
+    (dict "name" "recovering" "expression" (printf "variables.newHas && object.metadata.annotations[%s] == 'alert-recovered' && (variables.changed || (has(object.spec) && has(object.spec.closed) && object.spec.closed && !variables.oldClosed))" ($key | quote)))
+    (dict "name" "newClosed" "expression" "has(object.spec) && has(object.spec.closed) && object.spec.closed")
+    (dict "name" "closing" "expression" "variables.newClosed && !variables.oldClosed"))
+  "validations" (list
+    (dict "expression" (printf "!variables.changed || request.userInfo.username in %s" ($writers | toJson)) "message" "the annotation observability.krateo.io/closed-reason may be added, changed or removed only by the users in closedReason.writers")
+    (dict "expression" "!variables.newHas || !variables.changed || variables.closing" "message" "the annotation observability.krateo.io/closed-reason may be added or changed only in the request that closes the incident (spec.closed from false to true), never on its own and never after the close")
+    (dict "expression" "!(variables.closing && variables.newHas && !variables.changed)" "message" "this incident already carries the annotation observability.krateo.io/closed-reason from before, so it cannot be closed with it: a user of closedReason.writers removes the annotation first")
+    (dict "expression" "!variables.recovering || variables.sevKnownBelowCritical" "message" "an incident is never closed by alert-recovered unless its status.severity and its label observability.krateo.io/severity are both High, Medium or Low: Critical, an unknown value or none leaves the close to a person")) }}
+{{- $spec | toJson -}}
+{{- end }}
+
+{{- define "incident-provider.closedReasonBindingSpec" -}}
+{{- dict "policyName" (include "incident-provider.closedReasonPolicyName" .) "validationActions" (list "Deny") | toJson -}}
+{{- end }}
+
+{{- define "incident-provider.closedReasonPolicyHash" -}}
+{{- include "incident-provider.closedReasonPolicySpec" . | sha256sum -}}
+{{- end }}
+{{- define "incident-provider.closedReasonBindingHash" -}}
+{{- include "incident-provider.closedReasonBindingSpec" . | sha256sum -}}
+{{- end }}
+
+{{/*
 The records namespace holds the output of tenant applies. It must be one tenants cannot reach: not the
 release namespace, not the checks namespace, not a platform namespace, and matching none of
 checks.tenant.namespacePatterns. The controller refuses to start on the same grounds.

@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### Before you upgrade
+
+- **The closed-reason annotation has writers, and without them it is no longer believed.** `observability.krateo.io/closed-reason`
+  (what makes `status.resolution.by` `analysis-failed` or `alert-recovered`) can be added, changed or removed only by the users
+  in the new value `closedReason.writers`, through a ValidatingAdmissionPolicy and binding the chart renders
+  (`<release>-closed-reason`, `failurePolicy: Fail`). The controller believes the annotation only with writers configured and the
+  live policy and binding unedited; before, it believed it on the field managers alone, which any client can name.
+  **The default is an empty list: no policy is installed, nothing is blocked (the writer's close, `spec.closed` with the annotation
+  in one patch, still goes through), and every close is recorded as `user`, `analysis-failed` included.** Set
+  `closedReason.writers` to keep `analysis-failed` and to get `alert-recovered`: list the writer's user name, for a service
+  account `system:serviceaccount:<namespace>:<name>`. The controller's ClusterRole may read the new policy by name.
+
+- **The closed-reason annotation exists only together with the close.** The policy lets a configured writer add or change it only in the
+  request that turns `spec.closed` from false to true, never on its own and never after the close; a close of an incident that already
+  carries it is refused (a writer removes it first). Reopening needs no rule, the CRD refuses to turn `spec.closed` off. So annotation plus `spec.closed` always means a writer closed it, whatever field manager anyone used: the
+  controller still reads managedFields, but a person who closes with the writer's manager name could be recorded as the writer's only
+  where the annotation was already there on its own, and the policy now forbids that state. alert-provider closes (recovered, failed
+  analysis, superseded) with one patch that sets both, so nothing changes for it. An incident that holds the annotation without a close
+  from before this version must have it removed by a writer before it can be closed.
+- **The closed-reason policy also refuses a Critical incident's `alert-recovered` close, for the writers too.** With
+  `closedReason.writers` set, the policy refuses to set the annotation to `alert-recovered`, or to turn on `spec.closed` while it is
+  there, unless `status.severity` and the label `observability.krateo.io/severity` are both High, Medium or Low. Critical, an
+  unknown value and a missing one count as Critical, so an incident without a severity is left to a person. `analysis-failed` and
+  a person's close are not affected. The rule is in the policy as well as in the writer, so a writer with a fault cannot close a
+  Critical incident that way. The policy changes, so the controller of this version needs this chart's fingerprints: upgrade the
+  chart and the image together.
+- **A closed-reason policy that cannot be read is retried, not counted as "no".** A time-out or a restarting API server while the
+  controller read the policy made it record the close as `user`, and `Closed` is final. The read now fails the reconcile, which is
+  retried; only a policy that does not exist, does not deny or was edited means "not believed". While the live policy differs from
+  the fingerprints of the controller's own chart (an upgrade that changes the writers, with the old pod still running), an annotated
+  close is held for up to five minutes before it is recorded as `user`. An incident closed without the annotation is not affected.
+- `status.resolution.by` has a new value, `alert-recovered`. alert-provider closes an incident without an analysis whose Alert has been OK
+  for a while with `spec.closed` and the annotation `observability.krateo.io/closed-reason: alert-recovered`; the controller records it
+  under the same rule as `analysis-failed`. Any other `spec.closed` stays `user`. Upgrade the CRD chart (incident-provider-crds) before the
+  controller: the old enum rejects the new value.
 - The chart renders on clusters whose apiserver EndpointSlice is not named `kubernetes`. Where the control plane writes an
   Endpoints object, the slice is a mirrored one named `kubernetes-<random>`; the chart looked it up by name and refused to render
   with "lists no apiserver address right now". It now takes every slice with the label `kubernetes.io/service-name=kubernetes`.

@@ -248,7 +248,7 @@ func TestValidation(t *testing.T) {
 				status(obj)["resolution"].(map[string]any)["by"] = "user"
 				return obj
 			},
-			wantErr: "Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone or analysis-failed",
+			wantErr: "Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone, analysis-failed or alert-recovered",
 		},
 		{
 			name: "Closed by verify",
@@ -257,7 +257,7 @@ func TestValidation(t *testing.T) {
 				status(obj)["resolution"].(map[string]any)["by"] = "verify"
 				return obj
 			},
-			wantErr: "Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone or analysis-failed",
+			wantErr: "Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone, analysis-failed or alert-recovered",
 		},
 		{
 			name: "Closed by alert-gone",
@@ -275,7 +275,7 @@ func TestValidation(t *testing.T) {
 				status(obj)["resolution"].(map[string]any)["by"] = "alert-gone"
 				return obj
 			},
-			wantErr: "Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone or analysis-failed",
+			wantErr: "Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone, analysis-failed or alert-recovered",
 		},
 		{
 			name: "Closed by analysis-failed",
@@ -287,13 +287,31 @@ func TestValidation(t *testing.T) {
 			},
 		},
 		{
+			name: "Closed by alert-recovered",
+			obj: func(t *testing.T) map[string]any {
+				obj := withState(t, "Closed")
+				obj["metadata"].(map[string]any)["annotations"] = map[string]any{v1alpha1.AnnotationClosedReason: v1alpha1.ClosedReasonAlertRecovered}
+				status(obj)["resolution"].(map[string]any)["by"] = "alert-recovered"
+				return obj
+			},
+		},
+		{
+			name: "Resolved by alert-recovered",
+			obj: func(t *testing.T) map[string]any {
+				obj := withState(t, "Resolved")
+				status(obj)["resolution"].(map[string]any)["by"] = "alert-recovered"
+				return obj
+			},
+			wantErr: "Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone, analysis-failed or alert-recovered",
+		},
+		{
 			name: "Resolved by analysis-failed",
 			obj: func(t *testing.T) map[string]any {
 				obj := withState(t, "Resolved")
 				status(obj)["resolution"].(map[string]any)["by"] = "analysis-failed"
 				return obj
 			},
-			wantErr: "Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone or analysis-failed",
+			wantErr: "Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone, analysis-failed or alert-recovered",
 		},
 		{
 			name: "a resolution outside the enum",
@@ -727,7 +745,7 @@ func TestConstantsMatchCRD(t *testing.T) {
 	}
 	resolvedBy := []string{
 		string(v1alpha1.ResolvedByVerify), string(v1alpha1.ResolvedByUser), string(v1alpha1.ResolvedByAlertGone),
-		string(v1alpha1.ResolvedByAnalysisFailed),
+		string(v1alpha1.ResolvedByAnalysisFailed), string(v1alpha1.ResolvedByAlertRecovered),
 	}
 	if d := cmp.Diff(resolvedBy, enum(st.Properties["resolution"].Properties["by"])); d != "" {
 		t.Errorf("status.resolution.by enum differs from the ResolvedBy constants (-want +got):\n%s", d)

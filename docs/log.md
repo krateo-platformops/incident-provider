@@ -195,6 +195,56 @@ the network, while demo (Calico) enforces it. The docs now say the fence needs
 enforcement and that nothing in the chart detects its absence. Read-only RBAC
 and `dnsPolicy: None` are unaffected. No code change.
 
+## 2026-12-22 — closed-reason: unreadable policy is retried; Critical never closes by alert-recovered
+
+An independent review found two faults in the closed-reason change.
+- **A policy that could not be read counted as "no".** The guard answered "not believed" for a
+  time-out or a restarting API server too, so the close was recorded as `user` for good (Closed is final). Now
+  the guard returns an error for an unreadable policy and the reconcile is retried; only "does not exist",
+  "does not deny", "binds another policy" and "was edited" mean "not believed". A policy that differs from this
+  chart's fingerprints holds an annotated close for five minutes (an upgrade that changes the writers: the old pod
+  sees the new policy), then it is recorded as `user`. A close with no annotation reads nothing.
+- **"A Critical incident never closes by itself" was checked only in alert-provider.** The policy now refuses the
+  `alert-recovered` close of an incident unless `status.severity` and the label `observability.krateo.io/severity`
+  are both High, Medium or Low, for the writers too.
+- **A person could look like the writer.** The controller tells who closed an incident by the field managers that own `spec.closed`
+  and the annotation, and a client chooses its manager name: with the writer's name a person closing an incident the writer had
+  annotated on its own is recorded as the writer's. The policy now lets the annotation exist only in the request that closes
+  (by a writer), so that state cannot arise; old objects that hold it are refused a close until a writer removes it.
+- Tests: planted faults for both in the unit tests (unreadable policy, held then user, control believed), a chart
+  test for the rendered CEL and the end-to-end script (Critical, unknown, missing severity refused; the same patch on a
+  Medium incident accepted, and `analysis-failed` on a Critical one accepted).
+
+## 2026-12-22 — closed-reason annotation: only the configured writers
+
+An annotation says nothing about who wrote it, and field managers are names a
+client chooses, so anyone who may edit an incident could record a close as
+`analysis-failed` or `alert-recovered`. Now:
+- **A ValidatingAdmissionPolicy** (`<release>-closed-reason`, `failurePolicy:
+  Fail`, rendered only with writers) lets only `closedReason.writers` add, change or remove the annotation,
+  on create, update and every subresource of incidents.
+- **The controller believes the annotation only** with writers configured and
+  the live policy and binding equal to the rendered ones (fingerprints, as for
+  the tenant policy). Otherwise `resolution.by` is `user`. This closes the
+  older `analysis-failed` hole too.
+- **Upgrade:** with `closedReason.writers` empty (the default) no policy is
+  installed and nothing is blocked; closes are recorded as `user` until the
+  writer's service account is listed.
+
+## 2026-12-22 — `resolution.by: alert-recovered`
+
+alert-provider closes an incident that has no analysis to verify once its
+Alert has been OK for a while (critical incidents stay for a person): it sets
+`spec.closed: true` and the annotation
+`observability.krateo.io/closed-reason: alert-recovered` in one patch. The
+controller records `resolution.by: alert-recovered` under the same rule as
+`analysis-failed` (the field managers that own `spec.closed` all own the
+annotation); any other value or a missing annotation stays `user`.
+- Additive enum value; the CRD chart must be upgraded before the controller,
+  as for `analysis-failed`.
+- Field managers are names clients choose, so the record can be written by
+  anyone who may edit the incident: a record, not a grant. See the overview.
+
 ## 2026-11-10 — `resolution.by: analysis-failed` (unreleased)
 
 alert-provider now closes an incident whose analysis finally failed:
