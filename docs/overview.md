@@ -54,7 +54,7 @@ Open, Verifying ──Alert deleted──▶ Closed
 | `Verifying` | `Resolved` | verify exit `0`, at any time |
 | `Verifying` | `Open` | verify exit `1` once the settle window has passed |
 | `Open`, `Verifying` | `Analyzing` | `spec.reanalysis`, which the writer consumes: it clears the analysis and the checks' results and runs the analysis again |
-| any | `Closed` | `spec.closed: true`: `resolution.by: user`, or `analysis-failed` when the writer closed a failed analysis (see [Closed by the writer](#closed-by-the-writer)) |
+| any | `Closed` | `spec.closed: true`: `resolution.by: user`, or `analysis-failed` or `alert-recovered` when the writer closed it for that reason (see [Closed by the writer](#closed-by-the-writer)) |
 | `Open`, `Verifying` | `Closed` | the Alert in `spec.alertRef` NotFound for the alert-gone grace (10 minutes by default): `resolution.by: alert-gone` |
 
 The settle window (5 minutes by default) gives a fix time to take effect. It
@@ -122,11 +122,18 @@ nothing.
 
 ### Closed by the writer
 
-The writer closes an incident whose analysis failed (no scripts that can run)
-with one object patch: `spec.closed: true` and the annotation
-`observability.krateo.io/closed-reason: analysis-failed`. The controller
-records `resolution.by: analysis-failed` for it, `user` for any other
-`spec.closed`.
+The writer closes an incident in two cases, each with one object patch that sets
+`spec.closed: true` and the annotation `observability.krateo.io/closed-reason`:
+
+- `analysis-failed`: its analysis failed (no scripts that can run).
+- `alert-recovered`: the incident has no analysis to verify, and its Alert has
+  been OK for the writer's grace. The writer decides; this controller only
+  records it. Critical incidents are left to a person.
+
+The controller records `resolution.by: analysis-failed` or `alert-recovered` for
+the matching annotation, `user` for any other `spec.closed`, including an
+annotation with any other value. `Closed` is final: an incident closed one way
+keeps its record when the annotation changes later.
 
 The annotation alone does not say who closed: a person can close an incident
 that carries it, one the writer annotated in a race with their Close, or one

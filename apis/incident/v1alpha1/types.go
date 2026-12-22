@@ -10,10 +10,12 @@ import (
 
 // AnnotationClosedReason, on an incident the writer (alert-provider) closed, says why. The writer
 // sets it in the same object write as spec.closed. ClosedReasonAnalysisFailed: the root-cause
-// analysis finally failed and gave no scripts that can run.
+// analysis finally failed and gave no scripts that can run. ClosedReasonAlertRecovered: the Alert
+// has been OK for the writer's grace and the incident has no analysis to verify.
 const (
 	AnnotationClosedReason     = "observability.krateo.io/closed-reason"
 	ClosedReasonAnalysisFailed = "analysis-failed"
+	ClosedReasonAlertRecovered = "alert-recovered"
 )
 
 // AnnotationStaleReanalysis is the controller's record of the reanalysis it requested for an
@@ -122,7 +124,7 @@ const (
 )
 
 // ResolvedBy is what ended an incident.
-// +kubebuilder:validation:Enum=verify;user;alert-gone;analysis-failed
+// +kubebuilder:validation:Enum=verify;user;alert-gone;analysis-failed;alert-recovered
 type ResolvedBy string
 
 const (
@@ -137,6 +139,11 @@ const (
 	// failed: spec.closed with the closed-reason annotation analysis-failed, both written by the
 	// writer (see closedBy in the controller). Goes with state Closed: nothing was checked.
 	ResolvedByAnalysisFailed ResolvedBy = "analysis-failed"
+	// ResolvedByAlertRecovered: the writer closed the incident because its Alert had been OK for the
+	// writer's grace and the incident has no analysis to verify: spec.closed with the closed-reason
+	// annotation alert-recovered, both written by the writer (see closedBy in the controller). Goes
+	// with state Closed: no script proved the problem gone.
+	ResolvedByAlertRecovered ResolvedBy = "alert-recovered"
 )
 
 // SourceType is the kind of a piece of evidence.
@@ -541,8 +548,8 @@ type LastChecks struct {
 
 // Resolution records how an incident ended.
 type Resolution struct {
-	// By is what ended it: verify (state Resolved), or user, alert-gone or analysis-failed (state
-	// Closed).
+	// By is what ended it: verify (state Resolved), or user, alert-gone, analysis-failed or
+	// alert-recovered (state Closed).
 	By ResolvedBy `json:"by"`
 
 	// At is when it ended.
@@ -647,7 +654,7 @@ type AnalyzedResource struct {
 
 // IncidentStatus is the incident's lifecycle, its checks and its root-cause analysis.
 // +kubebuilder:validation:XValidation:rule="has(self.resolution) == (has(self.state) && self.state in ['Resolved', 'Closed'])",message="resolution is set exactly when state is Resolved or Closed"
-// +kubebuilder:validation:XValidation:rule="!has(self.resolution) || (has(self.state) && ((self.resolution.by == 'verify') == (self.state == 'Resolved')))",message="Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone or analysis-failed"
+// +kubebuilder:validation:XValidation:rule="!has(self.resolution) || (has(self.state) && ((self.resolution.by == 'verify') == (self.state == 'Resolved')))",message="Resolved goes with resolution.by verify, Closed with resolution.by user, alert-gone, analysis-failed or alert-recovered"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.state) || !(oldSelf.state in ['Resolved', 'Closed']) || (has(self.state) && (self.state == oldSelf.state || self.state == 'Closed'))",message="Resolved can only become Closed, and Closed is final"
 type IncidentStatus struct {
 	prv1.ConditionedStatus `json:",inline"`

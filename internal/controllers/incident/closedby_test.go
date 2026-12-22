@@ -46,6 +46,7 @@ func closedWith(reason string, mf ...metav1.ManagedFieldsEntry) incOpt {
 
 func TestClosedBy(t *testing.T) {
 	failed := v1alpha1.ClosedReasonAnalysisFailed
+	recovered := v1alpha1.ClosedReasonAlertRecovered
 	cases := []struct {
 		name string
 		inc  *v1alpha1.Incident
@@ -57,6 +58,19 @@ func TestClosedBy(t *testing.T) {
 			inc: newIncident(v1alpha1.StateOpen, closedWith(failed, entry(writerManager, "", fieldsReason),
 				metav1.ManagedFieldsEntry{Manager: writerManager, Operation: metav1.ManagedFieldsOperationApply, FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fieldsClosed)}})),
 			want: v1alpha1.ResolvedByAnalysisFailed},
+		{name: "the writer closed an incident whose alert recovered in one patch: alert-recovered",
+			inc: newIncident(v1alpha1.StateOpen, closedWith(recovered, entry(writerManager, "", fieldsClosedReason))), want: v1alpha1.ResolvedByAlertRecovered},
+		{name: "the writer annotated alert-recovered, then closed: alert-recovered",
+			inc: newIncident(v1alpha1.StateOpen, closedWith(recovered, entry(writerManager, "", fieldsReason),
+				metav1.ManagedFieldsEntry{Manager: writerManager, Operation: metav1.ManagedFieldsOperationApply, FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fieldsClosed)}})),
+			want: v1alpha1.ResolvedByAlertRecovered},
+		{name: "a person closed an incident the writer had annotated alert-recovered: user",
+			inc:  newIncident(v1alpha1.StateOpen, closedWith(recovered, entry(writerManager, "", fieldsReason), entry(personManager, "", fieldsClosed))),
+			want: v1alpha1.ResolvedByUser},
+		{name: "alert-recovered without managedFields: user",
+			inc: newIncident(v1alpha1.StateOpen, closedWith(recovered)), want: v1alpha1.ResolvedByUser},
+		{name: "a value that only looks like a reason: user",
+			inc: newIncident(v1alpha1.StateOpen, closedWith("Alert-Recovered", entry(writerManager, "", fieldsClosedReason))), want: v1alpha1.ResolvedByUser},
 		{name: "a person closed, no annotation: user",
 			inc: newIncident(v1alpha1.StateOpen, closedWith("", entry(personManager, "", fieldsClosed))), want: v1alpha1.ResolvedByUser},
 		{name: "a person closed an incident the writer had annotated: user",
@@ -90,6 +104,7 @@ func TestClosedBy(t *testing.T) {
 // nothing.
 func TestClosedByAfterRealWrites(t *testing.T) {
 	failedPatch := `{"metadata":{"annotations":{"observability.krateo.io/closed-reason":"analysis-failed"}},"spec":{"closed":true}}`
+	recoveredPatch := `{"metadata":{"annotations":{"observability.krateo.io/closed-reason":"alert-recovered"}},"spec":{"closed":true}}`
 	closePatch := `{"spec":{"closed":true}}`
 	reasonPatch := `{"metadata":{"annotations":{"observability.krateo.io/closed-reason":"analysis-failed"}}}`
 	type write struct{ manager, patch string }
@@ -99,6 +114,9 @@ func TestClosedByAfterRealWrites(t *testing.T) {
 		want   v1alpha1.ResolvedBy
 	}{
 		{name: "the writer closes a failed analysis: analysis-failed", writes: []write{{writerManager, failedPatch}}, want: v1alpha1.ResolvedByAnalysisFailed},
+		{name: "the writer closes an incident whose alert recovered: alert-recovered", writes: []write{{writerManager, recoveredPatch}}, want: v1alpha1.ResolvedByAlertRecovered},
+		{name: "a person closes first, then the writer's alert-recovered close lands: user",
+			writes: []write{{personManager, closePatch}, {writerManager, recoveredPatch}}, want: v1alpha1.ResolvedByUser},
 		{name: "a person closes: user", writes: []write{{personManager, closePatch}}, want: v1alpha1.ResolvedByUser},
 		{name: "a person closes first, then the writer's close lands: user",
 			writes: []write{{personManager, closePatch}, {writerManager, failedPatch}}, want: v1alpha1.ResolvedByUser},

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `status.resolution.by` has a new value, `alert-recovered`. alert-provider closes an incident without an analysis whose Alert has been OK
+  for a while with `spec.closed` and the annotation `observability.krateo.io/closed-reason: alert-recovered`; the controller records it
+  under the same rule as `analysis-failed`. Any other `spec.closed` stays `user`. Upgrade the CRD chart (incident-provider-crds) before the
+  controller: the old enum rejects the new value.
 - The chart renders on clusters whose apiserver EndpointSlice is not named `kubernetes`. Where the control plane writes an
   Endpoints object, the slice is a mirrored one named `kubernetes-<random>`; the chart looked it up by name and refused to render
   with "lists no apiserver address right now". It now takes every slice with the label `kubernetes.io/service-name=kubernetes`.

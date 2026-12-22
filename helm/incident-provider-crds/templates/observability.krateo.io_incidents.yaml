@@ -581,13 +581,14 @@ spec:
                     type: string
                   by:
                     description: |-
-                      By is what ended it: verify (state Resolved), or user, alert-gone or analysis-failed (state
-                      Closed).
+                      By is what ended it: verify (state Resolved), or user, alert-gone, analysis-failed or
+                      alert-recovered (state Closed).
                     enum:
                     - verify
                     - user
                     - alert-gone
                     - analysis-failed
+                    - alert-recovered
                     type: string
                 required:
                 - at
@@ -721,7 +722,7 @@ spec:
               rule: has(self.resolution) == (has(self.state) && self.state in ['Resolved',
                 'Closed'])
             - message: Resolved goes with resolution.by verify, Closed with resolution.by
-                user, alert-gone or analysis-failed
+                user, alert-gone, analysis-failed or alert-recovered
               rule: '!has(self.resolution) || (has(self.state) && ((self.resolution.by
                 == ''verify'') == (self.state == ''Resolved'')))'
             - message: Resolved can only become Closed, and Closed is final

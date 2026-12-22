@@ -195,6 +195,20 @@ the network, while demo (Calico) enforces it. The docs now say the fence needs
 enforcement and that nothing in the chart detects its absence. Read-only RBAC
 and `dnsPolicy: None` are unaffected. No code change.
 
+## 2026-12-22 — `resolution.by: alert-recovered`
+
+alert-provider closes an incident that has no analysis to verify once its
+Alert has been OK for a while (critical incidents stay for a person): it sets
+`spec.closed: true` and the annotation
+`observability.krateo.io/closed-reason: alert-recovered` in one patch. The
+controller records `resolution.by: alert-recovered` under the same rule as
+`analysis-failed` (the field managers that own `spec.closed` all own the
+annotation); any other value or a missing annotation stays `user`.
+- Additive enum value; the CRD chart must be upgraded before the controller,
+  as for `analysis-failed`.
+- Field managers are names clients choose, so the record can be written by
+  anyone who may edit the incident: a record, not a grant. See the overview.
+
 ## 2026-11-10 — `resolution.by: analysis-failed` (unreleased)
 
 alert-provider now closes an incident whose analysis finally failed:

@@ -365,11 +365,11 @@ func applySpec(inc *v1alpha1.Incident, now time.Time) (changes []change, consume
 	return nil, false
 }
 
-// closedBy is who set spec.closed: analysis-failed when the writer closed the incident because its
-// analysis failed, user otherwise.
+// closedBy is who set spec.closed: analysis-failed or alert-recovered when the writer closed the
+// incident for that reason, user otherwise.
 //
-// The writer closes a failed analysis with one object patch that sets spec.closed and the
-// closed-reason annotation analysis-failed. The annotation alone does not say who closed: a person
+// The writer closes with one object patch that sets spec.closed and the closed-reason annotation
+// (analysis-failed: its analysis failed; alert-recovered: the Alert has been OK for its grace). The annotation alone does not say who closed: a person
 // may close an incident that carries it (one copied from another incident, or one the writer
 // annotated in a race with the person's close). So the annotation counts only when the field
 // managers that own spec.closed in metadata.managedFields all own the annotation too: whoever set
@@ -383,7 +383,13 @@ func applySpec(inc *v1alpha1.Incident, now time.Time) (changes []change, consume
 // writer's manager name is recorded as analysis-failed. resolution.by is a record, not a grant,
 // and anyone who may write spec.closed may close the incident anyway.
 func closedBy(inc *v1alpha1.Incident) v1alpha1.ResolvedBy {
-	if inc.GetAnnotations()[v1alpha1.AnnotationClosedReason] != v1alpha1.ClosedReasonAnalysisFailed {
+	var by v1alpha1.ResolvedBy
+	switch inc.GetAnnotations()[v1alpha1.AnnotationClosedReason] {
+	case v1alpha1.ClosedReasonAnalysisFailed:
+		by = v1alpha1.ResolvedByAnalysisFailed
+	case v1alpha1.ClosedReasonAlertRecovered:
+		by = v1alpha1.ResolvedByAlertRecovered
+	default:
 		return v1alpha1.ResolvedByUser
 	}
 	closers := owners(inc, "f:spec", "f:closed")
@@ -396,7 +402,7 @@ func closedBy(inc *v1alpha1.Incident) v1alpha1.ResolvedBy {
 			return v1alpha1.ResolvedByUser
 		}
 	}
-	return v1alpha1.ResolvedByAnalysisFailed
+	return by
 }
 
 // owners is the set of field managers whose managedFields entry on the main resource (not a
