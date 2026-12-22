@@ -53,7 +53,7 @@ spec:
   alertRef: {name: alert-$1, namespace: $NS}
 YAML
 }
-create_as() { incident "$2" "${3:-}" | kubectl --as "$1" create -f -; }
+create_as() { incident "$2" "${3:-}" | kubectl --as "$1" --field-manager "fm-$1" create -f -; }
 by() { kubectl -n "$NS" get incident "$1" -o jsonpath='{.status.resolution.by}' 2>/dev/null; }
 reason() { kubectl -n "$NS" get incident "$1" -o jsonpath="{.metadata.annotations.observability\.krateo\.io/closed-reason}" 2>/dev/null; }
 wait_by() { # wait_by <incident> <by>
@@ -72,7 +72,7 @@ refused() {
 }
 patch() { # patch <user args...> -- <incident> <json>
   local u=(); while [ "$1" != -- ]; do u+=("$1"); shift; done; shift
-  kubectl "${u[@]}" -n "$NS" patch incident "$1" --type=merge -p "$2"
+  kubectl "${u[@]}" --field-manager "fm-${u[1]}" -n "$NS" patch incident "$1" --type=merge -p "$2"
 }
 
 echo "== fixtures: a namespace, and edit rights on incidents for the writer and for a person"

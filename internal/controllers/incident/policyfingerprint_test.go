@@ -94,6 +94,13 @@ func TestClosedReasonChartFingerprintsMatchTheControllers(t *testing.T) {
 		args := []string{"template", "ip", chart, "--kube-version", "1.36.0", "-s", "templates/closedreason.yaml", "-s", "templates/deployment.yaml"}
 		if writers != "" {
 			args = append(args, "--set", "closedReason.writers="+writers)
+		} else {
+			// Helm answers "could not find template" for a file that renders nothing: with no writers that is the proof that the chart
+			// installs no policy. The deployment is then rendered on its own, for the empty fingerprints below.
+			if out, err := exec.Command(helm, args...).CombinedOutput(); err == nil || !strings.Contains(string(out), "could not find template templates/closedreason.yaml") {
+				t.Fatalf("no writers: templates/closedreason.yaml must render nothing, got err=%v: %s", err, out)
+			}
+			args = []string{"template", "ip", chart, "--kube-version", "1.36.0", "-s", "templates/deployment.yaml"}
 		}
 		out, err := exec.Command(helm, args...).CombinedOutput()
 		if err != nil {
