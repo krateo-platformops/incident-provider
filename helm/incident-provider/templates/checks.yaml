@@ -76,7 +76,11 @@ subjects:
 {{- $mode := $np.apiServerEgress | default "address" }}
 {{- $apiServer := $np.apiServer }}
 {{- /* How the policy names the apiserver, an explicit choice (values.yaml): `address` by IP, `port` by its port alone,
-     `external` not at all. Only `address` looks anything up. A key that the chosen mode would ignore is refused. */}}
+     `external` not at all, `cilium` not at all here plus a CiliumNetworkPolicy of the chart's own. Only `address` looks
+     anything up. A key that the chosen mode would ignore is refused. */}}
+{{- if and (ne $mode "address") (ne $mode "port") (ne $mode "external") (ne $mode "cilium") }}
+{{- fail (printf "checks.networkPolicy.apiServerEgress is %q: it is address, port, external or cilium" $mode) }}
+{{- end }}
 {{- if eq $mode "port" }}
 {{- if not $np.apiServerPorts }}
 {{- fail "checks.networkPolicy.apiServerEgress is port and checks.networkPolicy.apiServerPorts is empty: list the apiserver's own port, a rule without ports would allow everything" }}
@@ -163,4 +167,24 @@ spec:
         {{- end }}
     {{- end }}
   {{- end }}
+{{- if eq $mode "cilium" }}
+---
+# The apiserver, named by Cilium itself: the entity kube-apiserver selects it wherever its address is (a node's, where an
+# ipBlock selects nothing). Egress only, to that entity only. This object says nothing about ingress, so it changes none:
+# the NetworkPolicy above selects the same pods for Ingress with no rule, which denies it, and the two add up.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $name }}-checks-apiserver
+  namespace: {{ .Values.checks.namespace }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/component: incident-check
+  egress:
+    - toEntities:
+        - kube-apiserver
+{{- end }}
 {{- end }}

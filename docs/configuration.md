@@ -93,7 +93,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.tenant.identityGrace` | `24h` | how long a tenant namespace keeps its identity after its last live confined incident |
 | `checks.imagePullSecrets`, `resources`, `podSecurityContext`, `nodeSelector`, `tolerations` | | the check pod template |
 | `checks.networkPolicy.enabled` | `true` | the check NetworkPolicy |
-| `checks.networkPolicy.apiServerEgress` | `address` | how the policy names the apiserver: `address`, `port` or `external` |
+| `checks.networkPolicy.apiServerEgress` | `address` | how the policy names the apiserver: `address`, `port`, `external` or `cilium` |
 | `checks.networkPolicy.apiServer` | `[]` | `address` only: `[{cidr, ports}]`; empty looks the apiserver up at every render |
 | `checks.networkPolicy.apiServerPorts` | `[]` | `port` only, and required there: the apiserver's own port; 443 is refused |
 
@@ -124,25 +124,22 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
     answers and no slice lists an address (the apiserver is not registered for a
     moment, in a control-plane repair), the render is refused and the live policy
     stays as it is until the next one.
+  - `cilium`: for a Cilium cluster, where an ipBlock does not select the apiserver
+    when its address is a node's. The NetworkPolicy allows no egress, as in
+    `external`, and the chart renders one more object beside it, a
+    `CiliumNetworkPolicy` named `<release>-checks-apiserver` in `checks.namespace`:
+    the same pods (`app.kubernetes.io/component: incident-check`), egress only to
+    the entity `kube-apiserver`, no other entity, no ingress rule. It changes
+    nothing about ingress: the NetworkPolicy already selects these pods for
+    Ingress with no rule, so ingress is denied, and the two policies add up. The
+    render never asks the cluster whether it serves `cilium.io/v2`
+    `CiliumNetworkPolicy` (helm's capabilities hold that only when helm asks a
+    live API server, never under `helm template`): on a cluster without Cilium
+    the install or upgrade fails on that object when helm maps it, before any
+    object is changed, and the release keeps what it had. `checks.networkPolicy.apiServer` and
+    `checks.networkPolicy.apiServerPorts` must stay empty.
   - `external`: not at all. The policy allows no egress, and a policy you apply
-    yourself opens the apiserver, because policies add up. This is the exact form on
-    a Cilium cluster, where an ipBlock does not select the apiserver when its
-    address is a node's:
-
-    ```yaml
-    apiVersion: cilium.io/v2
-    kind: CiliumNetworkPolicy
-    metadata:
-      name: incident-checks-apiserver
-      namespace: krateo-incident-checks   # checks.namespace
-    spec:
-      endpointSelector:
-        matchLabels:
-          app.kubernetes.io/component: incident-check
-      egress:
-        - toEntities: [kube-apiserver]
-    ```
-
+    yourself opens the apiserver, because policies add up.
   - `port`: by its port alone, `checks.networkPolicy.apiServerPorts`, with no
     address. It works on every network, and it is **wider**: a check can then reach any
     host on that port, so a script could send what it reads to one. Use it only

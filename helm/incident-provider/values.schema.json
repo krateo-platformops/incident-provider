@@ -127,7 +127,7 @@
           "additionalProperties": false,
           "properties": {
             "enabled": { "type": "boolean" },
-            "apiServerEgress": { "type": "string", "enum": ["address", "port", "external"], "description": "How the check NetworkPolicy names the apiserver: address (by IP, set or looked up), port (apiServerPorts alone, no address), external (not at all: a policy applied outside the chart opens it)." },
+            "apiServerEgress": { "type": "string", "enum": ["address", "port", "external", "cilium"], "description": "How the check NetworkPolicy names the apiserver: address (by IP, set or looked up), port (apiServerPorts alone, no address), external (not at all: a policy applied outside the chart opens it), cilium (not at all here, and the chart renders a CiliumNetworkPolicy that allows the entity kube-apiserver only)." },
             "apiServerPorts": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": 65535 }, "description": "For apiServerEgress port only, and required there: the port the apiserver itself listens on. 443 is refused." },
             "apiServer": {
               "type": "array",

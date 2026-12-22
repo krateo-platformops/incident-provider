@@ -12,3 +12,9 @@ tests:
       - equal:
           path: spec.egress
           value: []
+  - it: renders the CiliumNetworkPolicy on the cilium mode, because nothing can be asked of a cluster
+    set:
+      checks.networkPolicy.apiServerEgress: cilium
+    documentSelector: {path: kind, value: CiliumNetworkPolicy}
+    asserts:
+      - equal: {path: spec.egress, value: [{toEntities: [kube-apiserver]}]}

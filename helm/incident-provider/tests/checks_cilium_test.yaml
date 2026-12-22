@@ -1,0 +1,66 @@
+# apiServerEgress cilium: the NetworkPolicy keeps no egress and no ingress, and the chart renders one CiliumNetworkPolicy beside it
+# that allows egress to the entity kube-apiserver and nothing else. The assertions are exact on purpose: a different selector, a
+# further entity, `world` or `all` in place of kube-apiserver, or an ingress rule must each fail one of them.
+suite: the check policy on a Cilium cluster
+templates:
+  - templates/checks.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+set:
+  checks.networkPolicy.apiServerEgress: cilium
+kubernetesProvider:
+  scheme:
+    "v1/Service":
+      gvr: {version: v1, resource: services}
+      namespaced: true
+  objects:
+    - apiVersion: v1
+      kind: Service
+      metadata: {name: kubernetes, namespace: default}
+      spec:
+        clusterIPs: ["34.118.224.1"]
+        ports: [{name: https, port: 443.0, protocol: TCP}]
+tests:
+  - it: renders the CiliumNetworkPolicy, egress to kube-apiserver only
+    documentSelector: {path: kind, value: CiliumNetworkPolicy}
+    asserts:
+      - equal: {path: apiVersion, value: cilium.io/v2}
+      - equal: {path: metadata.name, value: incident-provider-checks-apiserver}
+      - equal: {path: metadata.namespace, value: krateo-incident-checks}
+      - equal: {path: spec.endpointSelector, value: {matchLabels: {app.kubernetes.io/component: incident-check}}}
+      - equal: {path: spec.egress, value: [{toEntities: [kube-apiserver]}]}
+      - equal: {path: "spec", value: {endpointSelector: {matchLabels: {app.kubernetes.io/component: incident-check}}, egress: [{toEntities: [kube-apiserver]}]}}
+  - it: leaves the NetworkPolicy without any allowed traffic, in both directions, and names no address
+    documentSelector: {path: kind, value: NetworkPolicy}
+    asserts:
+      - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
+      - equal: {path: spec.egress, value: []}
+      - notExists: {path: spec.ingress}
+      - equal: {path: spec.podSelector, value: {matchLabels: {app.kubernetes.io/component: incident-check}}}
+  - it: renders one NetworkPolicy and one CiliumNetworkPolicy, in that order, and nothing after them
+    asserts:
+      - hasDocuments: {count: 8}
+      - isKind: {of: NetworkPolicy}
+        documentIndex: 6
+      - isKind: {of: CiliumNetworkPolicy}
+        documentIndex: 7
+  - it: refuses an address list, which only the address mode takes
+    set:
+      checks.networkPolicy.apiServer: [{cidr: 10.0.0.1/32, ports: [443]}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "only for checks.networkPolicy.apiServerEgress address"
+  - it: refuses ports, which only the port mode takes
+    set:
+      checks.networkPolicy.apiServerPorts: [6443]
+    asserts:
+      - failedTemplate:
+          errorPattern: "only for checks.networkPolicy.apiServerEgress port"
+  - it: renders no CiliumNetworkPolicy in the external mode
+    set:
+      checks.networkPolicy.apiServerEgress: external
+    asserts:
+      - hasDocuments: {count: 7}
+      - isKind: {of: NetworkPolicy}
+        documentIndex: 6
