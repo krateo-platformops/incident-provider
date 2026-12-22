@@ -2,6 +2,7 @@ package incident
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const closedReasonPolicy = "incident-provider-closed-reason"
@@ -121,17 +123,84 @@ func TestClosedReasonGuard(t *testing.T) {
 				name = ""
 			}
 			g := NewClosedReasonGuard(cb.Build(), name, ph, bh)
-			got, why := g.Trusted(context.Background())
-			if got != tc.trusted {
-				t.Fatalf("Trusted = %v (%s), want %v", got, why, tc.trusted)
+			tr, err := g.Check(context.Background())
+			if err != nil {
+				t.Fatalf("Check failed on a policy that was read: %v", err)
 			}
-			if !tc.trusted && !strings.Contains(why, tc.why) {
-				t.Errorf("why = %q, want it to contain %q", why, tc.why)
+			if tr.Believed != tc.trusted {
+				t.Fatalf("Believed = %v (%s), want %v", tr.Believed, tr.Why, tc.trusted)
+			}
+			if !tc.trusted && !strings.Contains(tr.Why, tc.why) {
+				t.Errorf("why = %q, want it to contain %q", tr.Why, tc.why)
+			}
+			// Only a policy that exists and differs from the chart's can be an upgrade under way.
+			if wantDiffers := strings.Contains(tc.why, "it was edited"); tr.Differs != wantDiffers {
+				t.Errorf("Differs = %v, want %v", tr.Differs, wantDiffers)
 			}
 		})
 	}
 	var nilGuard *ClosedReasonGuard
-	if got, _ := nilGuard.Trusted(context.Background()); got {
-		t.Error("a nil guard believes the annotation")
+	if tr, err := nilGuard.Check(context.Background()); err != nil || tr.Believed {
+		t.Errorf("a nil guard: Believed = %v, err = %v, want not believed and no error", tr.Believed, err)
+	}
+}
+
+// failingReader is a client that finds the closed-reason policy and its binding, and fails the read
+// of the kind named by failKind with err (the planted fault); an empty failKind fails nothing.
+func failingReader(t *testing.T, failKind string, err error) (client.Client, string, string) {
+	t.Helper()
+	p, b := closedReasonObjects()
+	s := runtime.NewScheme()
+	if e := admissionregistrationv1.AddToScheme(s); e != nil {
+		t.Fatal(e)
+	}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(p, b).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			switch obj.(type) {
+			case *admissionregistrationv1.ValidatingAdmissionPolicy:
+				if failKind == "policy" {
+					return err
+				}
+			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
+				if failKind == "binding" {
+					return err
+				}
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	return c, PolicyFingerprint(p), BindingFingerprint(b)
+}
+
+// TestClosedReasonGuardUnreadablePolicyIsAnErrorNotAnAnswer: a time-out or a refused call on the policy or
+// its binding is not "the policy does not exist". It is an error the caller retries, never a "no"
+// that records a close as by user for good. The control, a failure-free read of the same objects, is believed.
+func TestClosedReasonGuardUnreadablePolicyIsAnErrorNotAnAnswer(t *testing.T) {
+	c, ph, bh := failingReader(t, "", nil)
+	tr, err := NewClosedReasonGuard(c, closedReasonPolicy, ph, bh).Check(context.Background())
+	if err != nil || !tr.Believed {
+		t.Fatalf("control: Believed = %v (%s), err = %v, want believed", tr.Believed, tr.Why, err)
+	}
+	faults := map[string]error{
+		"time-out":                     context.DeadlineExceeded,
+		"the API server is restarting": errors.New("the server is currently unable to handle the request"),
+		"forbidden":                    errors.New("forbidden"),
+	}
+	for _, kind := range []string{"policy", "binding"} {
+		for name, fault := range faults {
+			t.Run(kind+": "+name, func(t *testing.T) {
+				c, ph, bh := failingReader(t, kind, fault)
+				tr, err := NewClosedReasonGuard(c, closedReasonPolicy, ph, bh).Check(context.Background())
+				if err == nil {
+					t.Fatalf("an unreadable %s was answered (Believed = %v, why %q), want an error", kind, tr.Believed, tr.Why)
+				}
+				if !errors.Is(err, fault) {
+					t.Errorf("the error lost its cause: %v", err)
+				}
+				if tr.Believed || tr.Differs {
+					t.Errorf("an error came with an answer: %+v", tr)
+				}
+			})
+		}
 	}
 }

@@ -127,6 +127,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 
 	r := newReconciler(mgr, &connector{kube: mgr.GetClient(), alerts: mgr.GetAPIReader(), cfg: cfg, pods: pods, identity: identity,
 		closedReason: NewClosedReasonGuard(mgr.GetAPIReader(), o.ClosedReasonPolicy, o.ClosedReasonPolicyHash, o.ClosedReasonBindingHash),
+		closedSettle: newSettleWindow(),
 		runs:         runs, alertReads: newLastRuns(), discovery: disc, targetReads: newTargetReads(), crds: crds, reader: mgr.GetAPIReader(),
 		log: log, rec: rec}, cfg, runs, log, rec, o.Controller.Timeout)
 
@@ -229,6 +230,7 @@ type connector struct {
 	identity *Identity
 	// closedReason says whether the closed-reason annotation may be believed.
 	closedReason *ClosedReasonGuard
+	closedSettle *settleWindow
 	runs         *lastRuns
 	// alertReads is when each incident's Alert was last read.
 	alertReads *lastRuns
@@ -255,6 +257,7 @@ func (c *connector) Connect(_ context.Context, mg resource.Managed) (reconciler.
 		pods:         c.pods,
 		identity:     c.identity,
 		closedReason: c.closedReason,
+		closedSettle: c.closedSettle,
 		runs:         c.runs,
 		alertReads:   c.alertReads,
 		discovery:    c.discovery,
@@ -331,6 +334,7 @@ type external struct {
 	pods         CheckPods
 	identity     *Identity
 	closedReason *ClosedReasonGuard
+	closedSettle *settleWindow
 	runs         *lastRuns
 	alertReads   *lastRuns
 	discovery    discovery.DiscoveryInterface
@@ -358,6 +362,7 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 		return reconciler.ExternalObservation{}, err
 	}
 	if meta.WasDeleted(inc) {
+		e.closedSettle.forget(inc.UID)
 		e.runs.forget(inc.UID)
 		e.alertReads.forget(inc.UID)
 		if e.targetReads != nil {
@@ -372,15 +377,34 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 
 	now := e.now()
 	before := inc.Status.DeepCopy()
-	reasonTrusted := false
-	if inc.Spec.Closed && inc.Status.State != v1alpha1.StateClosed {
-		var why string
-		reasonTrusted, why = e.closedReason.Trusted(ctx)
-		if !reasonTrusted && inc.GetAnnotations()[v1alpha1.AnnotationClosedReason] != "" {
-			e.log.Info("the closed-reason annotation is not believed: the close is recorded as by user", "incident", inc.Namespace+"/"+inc.Name, "why", why)
+	reasonTrusted, hold := false, false
+	if inc.Spec.Closed && inc.Status.State != v1alpha1.StateClosed && inc.GetAnnotations()[v1alpha1.AnnotationClosedReason] != "" {
+		// Only an annotated close needs the answer: without one, closedBy says user whatever the policy is.
+		trust, err := e.closedReason.Check(ctx)
+		if err != nil {
+			// A policy that could not be read says nothing about it. Recording "user" now would be
+			// for good (Closed is final): the observation fails and is retried.
+			return reconciler.ExternalObservation{}, fmt.Errorf("cannot decide whether the closed-reason annotation may be believed: %w", err)
+		}
+		reasonTrusted = trust.Believed
+		if trust.Differs {
+			hold = e.closedSettle.waiting(inc.UID, now)
+		} else {
+			e.closedSettle.forget(inc.UID)
+		}
+		if !reasonTrusted {
+			if hold {
+				e.log.Info("the closed-reason policy is not what this controller's chart rendered: the close is held, in case an upgrade is under way", "incident", inc.Namespace+"/"+inc.Name, "why", trust.Why)
+			} else {
+				e.log.Info("the closed-reason annotation is not believed: the close is recorded as by user", "incident", inc.Namespace+"/"+inc.Name, "why", trust.Why)
+			}
 		}
 	}
-	changes, consumed := applySpec(inc, now, reasonTrusted)
+	var changes []change
+	var consumed bool
+	if !hold {
+		changes, consumed = applySpec(inc, now, reasonTrusted)
+	}
 	e.plan = plan{changes: changes, consumeApplied: consumed}
 	var policy policyIssue
 	if e.identity != nil && e.cfg.Tenancy.Tenant(inc.Namespace) && hasScripts(inc.Spec.ConfinedHowToFix) {
@@ -455,6 +479,7 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 	if inc.Status.State == v1alpha1.StateClosed {
 		// Once persisted it leaves this controller's cache (CacheByObject), and the Closed
 		// controller takes it over: nothing of it is kept here.
+		e.closedSettle.forget(inc.UID)
 		e.runs.forget(inc.UID)
 		e.alertReads.forget(inc.UID)
 		if e.targetReads != nil {

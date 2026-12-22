@@ -14,6 +14,18 @@
   `closedReason.writers` to keep `analysis-failed` and to get `alert-recovered`: list the writer's user name, for a service
   account `system:serviceaccount:<namespace>:<name>`. The controller's ClusterRole may read the new policy by name.
 
+- **The closed-reason policy also refuses a Critical incident's `alert-recovered` close, for the writers too.** With
+  `closedReason.writers` set, the policy refuses to set the annotation to `alert-recovered`, or to turn on `spec.closed` while it is
+  there, unless `status.severity` and the label `observability.krateo.io/severity` are both High, Medium or Low. Critical, an
+  unknown value and a missing one count as Critical, so an incident without a severity is left to a person. `analysis-failed` and
+  a person's close are not affected. The rule is in the policy as well as in the writer, so a writer with a fault cannot close a
+  Critical incident that way. The policy changes, so the controller of this version needs this chart's fingerprints: upgrade the
+  chart and the image together.
+- **A closed-reason policy that cannot be read is retried, not counted as "no".** A time-out or a restarting API server while the
+  controller read the policy made it record the close as `user`, and `Closed` is final. The read now fails the reconcile, which is
+  retried; only a policy that does not exist, does not deny or was edited means "not believed". While the live policy differs from
+  the fingerprints of the controller's own chart (an upgrade that changes the writers, with the old pod still running), an annotated
+  close is held for up to five minutes before it is recorded as `user`. An incident closed without the annotation is not affected.
 - `status.resolution.by` has a new value, `alert-recovered`. alert-provider closes an incident without an analysis whose Alert has been OK
   for a while with `spec.closed` and the annotation `observability.krateo.io/closed-reason: alert-recovered`; the controller records it
   under the same rule as `analysis-failed`. Any other `spec.closed` stays `user`. Upgrade the CRD chart (incident-provider-crds) before the

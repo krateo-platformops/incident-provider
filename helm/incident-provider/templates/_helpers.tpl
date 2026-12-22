@@ -143,6 +143,11 @@ alert-recovered when spec.closed comes with observability.krateo.io/closed-reaso
 carries no identity, so this policy lets only the users in closedReason.writers add, change or remove
 it, on create, update, patch and every subresource. The policy is rendered only with a non-empty list: without
 writers nothing is blocked and the controller believes no annotation.
+It also refuses, for the writers too, a close with the value alert-recovered (the annotation set to it, or
+spec.closed turned on while it is there) unless status.severity and the label observability.krateo.io/severity
+are both High, Medium or Low: a Critical incident, one with an unknown severity and one with none are never
+closed because their alert recovered; a person closes them. The rule is here and not only in the writer, so a
+writer with a fault, or a stolen writer credential, cannot close a Critical incident that way.
 The controller trusts the annotation only while the live policy and binding match the fingerprints
 below (internal/controllers/incident/closedreason.go) and the list is not empty.
 Same rule as the tenant policy: the spec is built once, hashed here, and compared by the controller.
@@ -153,6 +158,7 @@ Same rule as the tenant policy: the spec is built once, hashed here, and compare
 
 {{- define "incident-provider.closedReasonPolicySpec" -}}
 {{- $key := "observability.krateo.io/closed-reason" }}
+{{- $sevKey := "observability.krateo.io/severity" }}
 {{- $writers := (.Values.closedReason.writers | default list) }}
 {{- $spec := dict
   "failurePolicy" "Fail"
@@ -162,9 +168,15 @@ Same rule as the tenant policy: the spec is built once, hashed here, and compare
   "variables" (list
     (dict "name" "newHas" "expression" (printf "has(object.metadata.annotations) && %s in object.metadata.annotations" ($key | quote)))
     (dict "name" "oldHas" "expression" (printf "request.operation == 'UPDATE' && oldObject != null && has(oldObject.metadata.annotations) && %s in oldObject.metadata.annotations" ($key | quote)))
-    (dict "name" "changed" "expression" (printf "variables.newHas != variables.oldHas || (variables.newHas && object.metadata.annotations[%s] != oldObject.metadata.annotations[%s])" ($key | quote) ($key | quote))))
+    (dict "name" "changed" "expression" (printf "variables.newHas != variables.oldHas || (variables.newHas && object.metadata.annotations[%s] != oldObject.metadata.annotations[%s])" ($key | quote) ($key | quote)))
+    (dict "name" "sevStatus" "expression" "has(object.status) && has(object.status.severity) ? string(object.status.severity) : ''")
+    (dict "name" "sevLabel" "expression" (printf "has(object.metadata.labels) && %s in object.metadata.labels ? string(object.metadata.labels[%s]) : ''" ($sevKey | quote) ($sevKey | quote)))
+    (dict "name" "sevKnownBelowCritical" "expression" "variables.sevStatus in ['High', 'Medium', 'Low'] && variables.sevLabel in ['High', 'Medium', 'Low']")
+    (dict "name" "oldClosed" "expression" "request.operation == 'UPDATE' && oldObject != null && has(oldObject.spec) && has(oldObject.spec.closed) && oldObject.spec.closed")
+    (dict "name" "recovering" "expression" (printf "variables.newHas && object.metadata.annotations[%s] == 'alert-recovered' && (variables.changed || (has(object.spec) && has(object.spec.closed) && object.spec.closed && !variables.oldClosed))" ($key | quote))))
   "validations" (list
-    (dict "expression" (printf "!variables.changed || request.userInfo.username in %s" ($writers | toJson)) "message" "the annotation observability.krateo.io/closed-reason may be added, changed or removed only by the users in closedReason.writers")) }}
+    (dict "expression" (printf "!variables.changed || request.userInfo.username in %s" ($writers | toJson)) "message" "the annotation observability.krateo.io/closed-reason may be added, changed or removed only by the users in closedReason.writers")
+    (dict "expression" "!variables.recovering || variables.sevKnownBelowCritical" "message" "an incident is never closed by alert-recovered unless its status.severity and its label observability.krateo.io/severity are both High, Medium or Low: Critical, an unknown value or none leaves the close to a person")) }}
 {{- $spec | toJson -}}
 {{- end }}
 

@@ -128,7 +128,10 @@ The writer closes an incident in two cases, each with one object patch that sets
 - `analysis-failed`: its analysis failed (no scripts that can run).
 - `alert-recovered`: the incident has no analysis to verify, and its Alert has
   been OK for the writer's grace. The writer decides; this controller only
-  records it. Critical incidents are left to a person.
+  records it. Critical incidents are left to a person: the admission policy
+  below also refuses, for the writers too, an `alert-recovered` close unless
+  `status.severity` and the label `observability.krateo.io/severity` are both
+  High, Medium or Low (Critical, an unknown value and none count as Critical).
 
 The controller records `resolution.by: analysis-failed` or `alert-recovered` for
 the matching annotation, `user` for any other `spec.closed`, including an
@@ -149,7 +152,11 @@ is. The controller believes the annotation only when all of these hold:
   renders neither, blocks nothing, and gives none);
 - the policy and its binding exist, the binding denies, and both are what the
   chart rendered (an edited or half-removed policy is as good as none; the
-  controller reads them live when it first sees `spec.closed`, nothing cached);
+  controller reads them live when it first sees `spec.closed`, nothing cached).
+  A policy that cannot be read (time-out, API server restarting) is not "none":
+  the reconcile fails and is retried. A policy that differs from this chart's
+  fingerprints (an upgrade changing the writers, the old pod still running) holds
+  an annotated close for up to five minutes before it is recorded as `user`;
 - the field managers that own `spec.closed` in `metadata.managedFields` all own
   the annotation too, so a person's Close of an incident the writer annotated
   in the meantime stays `user`. The apiserver gives a field to the manager of

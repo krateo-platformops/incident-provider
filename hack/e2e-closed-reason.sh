@@ -10,6 +10,9 @@
 #                              the policy's and not a quirk of the test; and the controller, finding no live
 #                              policy, records the person's close as by user although the annotation says
 #                              analysis-failed; put back, it believes the writer again
+#   Critical                   even the writer is refused an alert-recovered close of an incident whose status.severity or
+#                              severity label is Critical, unknown or missing; the same patch on a Medium one is accepted
+#                              (PLANTED CONTROL), and analysis-failed on a Critical one is accepted
 #   no writers                 no policy is installed, nothing is blocked: the writer's close is accepted, recorded by user
 set -uo pipefail
 
@@ -40,6 +43,10 @@ until_ok() {
 as_writer=(--as "$WRITER")
 as_person=(--as person-with-edit-rights)
 
+# LABEL_SEV and STATUS_SEV are the severity label and status.severity of the incidents made below: Medium, unless a case sets
+# them (none: not set at all).
+LABEL_SEV=Medium
+STATUS_SEV=Medium
 incident() { # incident <name> [annotation]
   cat <<YAML
 apiVersion: observability.krateo.io/v1alpha1
@@ -47,13 +54,18 @@ kind: Incident
 metadata:
   name: $1
   namespace: $NS
-  labels: {observability.krateo.io/analysis: human}
+  labels: {observability.krateo.io/analysis: human$( [ "$LABEL_SEV" = none ] || printf ', observability.krateo.io/severity: %s' "$LABEL_SEV" )}
 $( [ -z "${2:-}" ] || printf '  annotations:\n    %s: %s\n' "$KEY" "$2" )
 spec:
   alertRef: {name: alert-$1, namespace: $NS}
 YAML
 }
-create_as() { incident "$2" "${3:-}" | kubectl --as "$1" --field-manager "fm-$1" create -f -; }
+create_as() { # create_as <user> <name> [annotation]: the writer's incidents also get status.severity, as alert-provider writes it
+  incident "$2" "${3:-}" | kubectl --as "$1" --field-manager "fm-$1" create -f - || return 1
+  if [ "$1" = "$WRITER" ] && [ "$STATUS_SEV" != none ]; then
+    kubectl --as "$1" -n "$NS" patch incident "$2" --subresource=status --type=merge -p "{\"status\":{\"severity\":\"$STATUS_SEV\"}}" >/dev/null || return 1
+  fi
+}
 by() { kubectl -n "$NS" get incident "$1" -o jsonpath='{.status.resolution.by}' 2>/dev/null; }
 reason() { kubectl -n "$NS" get incident "$1" -o jsonpath="{.metadata.annotations.observability\.krateo\.io/closed-reason}" 2>/dev/null; }
 wait_by() { # wait_by <incident> <by>
@@ -62,6 +74,13 @@ wait_by() { # wait_by <incident> <by>
     [ "$SECONDS" -lt "$end" ] || fail "$n: status.resolution.by is '$(by "$n")', want $want"
     sleep 3
   done
+}
+# refused_severity <message> <command...>: the command must fail, naming the severity rule.
+refused_severity() {
+  local what=$1; shift
+  local out; out="$("$@" 2>&1)" && fail "$what: not refused"
+  case "$out" in *"never closed by alert-recovered"*) ;; *) fail "$what: refused, but not by the severity rule: $out";; esac
+  echo "PASS: $what is refused"
 }
 # refused <message> <command...>: the command must fail, naming the policy.
 refused() {
@@ -72,6 +91,8 @@ refused() {
 }
 patch() { # patch <user args...> -- <incident> <json>
   local u=(); while [ "$1" != -- ]; do u+=("$1"); shift; done; shift
+  # One field manager per user, as separate clients have: the controller tells the writer's close from a person's by who owns spec.closed
+  # (kubectl's default manager name is the same for everybody).
   kubectl "${u[@]}" --field-manager "fm-${u[1]}" -n "$NS" patch incident "$1" --type=merge -p "$2"
 }
 
@@ -137,6 +158,32 @@ need create_as "$WRITER" failed
 need patch "${as_writer[@]}" -- failed "{\"metadata\":{\"annotations\":{\"$KEY\":\"analysis-failed\"}},\"spec\":{\"closed\":true}}"
 wait_by failed analysis-failed
 echo "PASS: the writer closes with analysis-failed: resolution.by analysis-failed"
+
+echo "== Critical, unknown or missing severity: not even the writer closes it as alert-recovered"
+closed_recovered="{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}},\"spec\":{\"closed\":true}}"
+closed_failed="{\"metadata\":{\"annotations\":{\"$KEY\":\"analysis-failed\"}},\"spec\":{\"closed\":true}}"
+LABEL_SEV=Critical STATUS_SEV=Critical; need create_as "$WRITER" crit
+refused_severity "the writer closing a Critical incident as alert-recovered" patch "${as_writer[@]}" -- crit "$closed_recovered"
+refused_severity "the writer setting alert-recovered on a Critical incident" patch "${as_writer[@]}" -- crit "{\"metadata\":{\"annotations\":{\"$KEY\":\"alert-recovered\"}}}"
+LABEL_SEV=Medium STATUS_SEV=Critical; need create_as "$WRITER" crit-status
+refused_severity "the writer closing an incident whose status.severity is Critical (label Medium)" patch "${as_writer[@]}" -- crit-status "$closed_recovered"
+LABEL_SEV=Critical STATUS_SEV=Medium; need create_as "$WRITER" crit-label
+refused_severity "the writer closing an incident whose label is Critical (status.severity Medium)" patch "${as_writer[@]}" -- crit-label "$closed_recovered"
+LABEL_SEV=Urgent STATUS_SEV=Medium; need create_as "$WRITER" unknown-label
+refused_severity "the writer closing an incident with an unknown severity label" patch "${as_writer[@]}" -- unknown-label "$closed_recovered"
+LABEL_SEV=none STATUS_SEV=none; need create_as "$WRITER" nosev
+refused_severity "the writer closing an incident with no severity" patch "${as_writer[@]}" -- nosev "$closed_recovered"
+LABEL_SEV=Medium STATUS_SEV=none; need create_as "$WRITER" nostatus
+refused_severity "the writer closing an incident with no status.severity (label Medium)" patch "${as_writer[@]}" -- nostatus "$closed_recovered"
+[ "$(reason crit)" = "" ] && [ "$(by crit)" = "" ] || fail "the refused close of the Critical incident landed (annotation '$(reason crit)', by '$(by crit)')"
+need patch "${as_writer[@]}" -- crit "$closed_failed"
+wait_by crit analysis-failed
+echo "PASS: analysis-failed on a Critical incident is not refused (the rule is about alert-recovered only)"
+LABEL_SEV=Low STATUS_SEV=High; need create_as "$WRITER" low-high
+need patch "${as_writer[@]}" -- low-high "$closed_recovered"
+wait_by low-high alert-recovered
+echo "PASS: planted control: the same patch on an incident that is High and Low is accepted and believed"
+LABEL_SEV=Medium STATUS_SEV=Medium
 
 echo "== a person against the writer's annotation"
 need create_as "$WRITER" annotated

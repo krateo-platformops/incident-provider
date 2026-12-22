@@ -64,6 +64,33 @@ tests:
           path: spec.variables[2].expression
           value: 'variables.newHas != variables.oldHas || (variables.newHas && object.metadata.annotations["observability.krateo.io/closed-reason"] != oldObject.metadata.annotations["observability.krateo.io/closed-reason"])'
         documentIndex: 0
+  - it: refuses an alert-recovered close unless both severities are known and below Critical
+    template: templates/closedreason.yaml
+    set:
+      closedReason.writers: ["w"]
+    asserts:
+      - equal:
+          path: spec.variables[3].expression
+          value: "has(object.status) && has(object.status.severity) ? string(object.status.severity) : ''"
+        documentIndex: 0
+      - equal:
+          path: spec.variables[4].expression
+          value: "has(object.metadata.labels) && \"observability.krateo.io/severity\" in object.metadata.labels ? string(object.metadata.labels[\"observability.krateo.io/severity\"]) : ''"
+        documentIndex: 0
+      - equal:
+          path: spec.variables[5].expression
+          value: "variables.sevStatus in ['High', 'Medium', 'Low'] && variables.sevLabel in ['High', 'Medium', 'Low']"
+        documentIndex: 0
+      - equal:
+          path: spec.variables[7].expression
+          value: "variables.newHas && object.metadata.annotations[\"observability.krateo.io/closed-reason\"] == 'alert-recovered' && (variables.changed || (has(object.spec) && has(object.spec.closed) && object.spec.closed && !variables.oldClosed))"
+        documentIndex: 0
+      - equal:
+          path: spec.validations[1].expression
+          value: "!variables.recovering || variables.sevKnownBelowCritical"
+        documentIndex: 0
+      - matchRegex: {path: spec.validations[1].message, pattern: "never closed by alert-recovered"}
+        documentIndex: 0
   - it: gives the controller no fingerprints without writers, so it believes nothing
     template: templates/deployment.yaml
     asserts:
