@@ -13,7 +13,7 @@ import (
 	"github.com/krateo-platformops/incident-provider/apis/incident/v1alpha1"
 )
 
-// A check that could not reach the cluster is reported as unknown. These tests run the real wrapper.sh and kubectl shim with bash,
+// A check that got no answer from the cluster is reported as unknown. These tests run the real wrapper.sh and kubectl shim with bash,
 // a fake kubectl that behaves as the cluster would in each case, and scripts written the way scripts get written: some handle a
 // failure properly (`|| exit 2`), some turn it into a verdict without meaning to (`! kubectl get`, a pipeline).
 
@@ -131,7 +131,7 @@ func TestAnAnswerStaysAnAnswer(t *testing.T) {
 		{"a rollout or wait with nothing matching is an answer", "nomatch", scriptNegated, 0},
 		{"auth can-i answering no is an answer", "authno", "#!/usr/bin/env bash\nkubectl auth can-i get pods\n", 1},
 		{"diff finding a difference is an answer", "diff1", "#!/usr/bin/env bash\nkubectl diff -f x.yaml >/dev/null\n", 1},
-		{"a script that handles NotFound itself keeps its result", "notfound", "#!/usr/bin/env bash\nv=$(kubectl get pods x -n y --ignore-not-found) || exit 2\n[[ -n $v ]] || exit 0\nexit 1\n", 0},
+		{"a script that treats NotFound as gone keeps its result", "notfound", "#!/usr/bin/env bash\nkubectl get pods x -n y >/dev/null 2>&1 || exit 0\nexit 1\n", 0},
 	} {
 		if code, out := runWrapped(t, true, tc.fake, tc.script); code != tc.want {
 			t.Errorf("%s: exit %d, want %d; output:\n%s", tc.name, code, tc.want, out)

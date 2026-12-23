@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What a check pod runs: wrapper.sh <script>. The script's result counts only if the cluster ANSWERED every kubectl call the
 # script made; otherwise the run ends with exit 70, which the controller reads as "unknown" (only 0 and 1 are verdicts), and
-# the last line says why. A check that could not reach the cluster is reported as unknown, not as the script's own result.
+# the last line says why. A check that got no answer from the cluster is reported as unknown, not as the script's own result.
 #   1. ask the API server a question every identity may ask (/version) before the script runs; no answer: unknown
 #   2. run the script with a kubectl first in its PATH (the shim next to this file) that records calls that got no answer
 #   3. any call without an answer: exit 70, whatever the script returned; a script that asked the cluster nothing: exit 70 too
@@ -19,7 +19,8 @@ for _ in 1 2; do
 done
 if [ "$ok" = 0 ]; then
   read -r first <<<"$probeerr"
-  echo "the API server did not answer before the check ran, so the result is unknown: ${first:0:160}" >&2
+  token=missing; [ -r /var/run/secrets/kubernetes.io/serviceaccount/token ] && token=present
+  echo "the API server did not answer before the check ran, so the result is unknown: ${first:0:160} (kubectl ${real}, KUBERNETES_SERVICE_HOST ${KUBERNETES_SERVICE_HOST:-unset}, service account token ${token})" >&2
   exit 70
 fi
 export KUBECTL_REAL="$real" KUBECTL_FLAG="$flag" KUBECTL_CALLS="$calls"

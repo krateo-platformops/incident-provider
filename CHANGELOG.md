@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **A check that could not reach the cluster is reported as unknown.** Check pods now run their script through a wrapper with a `kubectl` that notes every call the cluster did not answer (a connection error, `Forbidden`, a server error, an unserved kind, a missing login, anything unrecognised); the run then ends with exit 70, which the controller reads as unknown, whatever the script returned. Before, `! kubectl get ...` or a pipeline turned a failed read into exit 0, which `verify` reads as resolved. Scripts that handle failures with `|| exit 2` behave as before (unknown). A script that ends with 0 or 1 without asking the cluster anything is unknown too ("the check asked the cluster nothing"). The check image and the chart are unchanged. See `docs/configuration.md`.
+- **A check that got no answer from the cluster is reported as unknown.** Check pods now run their script through a wrapper with a `kubectl` that notes every call the cluster did not answer (a connection error, `Forbidden`, a server error, an unserved kind, a missing login, anything unrecognised); the run then ends with exit 70, which the controller reads as unknown, whatever the script returned. Before, `! kubectl get ...` or a pipeline turned a failed read into exit 0, which `verify` reads as resolved. Scripts that handle failures with `|| exit 2` behave as before (unknown). A script that ends with 0 or 1 without asking the cluster anything is unknown too ("the check asked the cluster nothing"). The check image and the chart are unchanged. See `docs/configuration.md`.
 
 ### Before you upgrade
 

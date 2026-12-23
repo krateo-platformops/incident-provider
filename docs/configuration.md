@@ -112,7 +112,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   Subresources stay out because they read past the object: a node's, pod's or
   service's `proxy` reaches endpoints other than the apiserver. Nothing grants
   writes.
-- **A check that could not reach the cluster is reported as unknown.** A check pod does not run the script directly: it runs the
+- **A check that got no answer from the cluster is reported as unknown.** A check pod does not run the script directly: it runs the
   controller's own `wrapper.sh` (a key of the check's ConfigMap, like the script; no new image), which first asks the API server
   `/version` (a question every identity may ask, so it needs no right) and runs the script with a `kubectl` first in its `PATH`. That
   `kubectl` passes the arguments, input, output, error text and exit code through unchanged and notes every call that got no
