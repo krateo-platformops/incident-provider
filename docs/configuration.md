@@ -112,6 +112,23 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   Subresources stay out because they read past the object: a node's, pod's or
   service's `proxy` reaches endpoints other than the apiserver. Nothing grants
   writes.
+- **A check that could not reach the cluster is reported as unknown.** A check pod does not run the script directly: it runs the
+  controller's own `wrapper.sh` (a key of the check's ConfigMap, like the script; no new image), which first asks the API server
+  `/version` (a question every identity may ask, so it needs no right) and runs the script with a `kubectl` first in its `PATH`. That
+  `kubectl` passes the arguments, input, output, error text and exit code through unchanged and notes every call that got no
+  answer. An answer is: exit 0 (an empty result of `--ignore-not-found` included); exit 1 with a `NotFound` from the server
+  (kubectl prints it from the status reason: `Error from server (NotFound)`), or a `wait` or `rollout status` that ran out of time or
+  found nothing; `diff` or `auth can-i` ending 1 with no error text. Not an answer: no connection, a 401, 403, 429 or 5xx, a request
+  that timed out, a kind the server does not know, a missing login, a kubectl that did not run or was killed (126, 127, 137 ...), and
+  any text nobody recognised. The few texts it matches are pinned by tests against the kubectl of the check image. If any call got no
+  answer, or the first question did not, the run ends with exit 70 and a last line that says why, whatever the script returned; the
+  controller reads every code but 0 and 1 as unknown (`ChecksUnknown` after `noVerdict` runs). So `! kubectl get ...`, a pipeline, or
+  `|| true` can no longer turn a failed read into "gone", and a tenant check that reads outside its rights is unknown, not a verdict. A
+  script that ends with 0 or 1 without one question to the cluster (no `kubectl`, or only `config`, `version --client`, `help`) is
+  unknown too: "the check asked the cluster nothing". Not covered: a `kubectl` called by its absolute path (a script that uses only
+  that is unknown for having asked nothing), and a call still running in the background when the script ends. The error text of a
+  call arrives when the call ends, not while it runs. Apply pods are not wrapped. This protects against honest scripts that handle a
+  failure wrongly; it is not a boundary against a hostile script.
 - **Reach:** the apiserver and nothing else; no ingress. kubectl
   finds it from `KUBERNETES_SERVICE_HOST`, so the pods need no DNS, and they
   get none: the controller sets `dnsPolicy: None` with `127.0.0.1` as the only

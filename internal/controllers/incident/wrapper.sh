@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# What a check pod runs: wrapper.sh <script>. The script's result counts only if the cluster ANSWERED every kubectl call the
+# script made; otherwise the run ends with exit 70, which the controller reads as "unknown" (only 0 and 1 are verdicts), and
+# the last line says why. A check that could not reach the cluster is reported as unknown, not as the script's own result.
+#   1. ask the API server a question every identity may ask (/version) before the script runs; no answer: unknown
+#   2. run the script with a kubectl first in its PATH (the shim next to this file) that records calls that got no answer
+#   3. any call without an answer: exit 70, whatever the script returned; a script that asked the cluster nothing: exit 70 too
+# Not covered: a kubectl called by its absolute path, and a call still running in the background when the script ends.
+script="${1:?usage: wrapper.sh <script>}"
+here="${0%/*}"
+dir="${WRAPPER_DIR:-/tmp/.shim}"
+real="$(command -v kubectl)" || { echo "the check cannot run: kubectl is not in the image" >&2; exit 70; }
+mkdir -p "$dir" && cp "$here/kubectl" "$dir/kubectl" && chmod 0755 "$dir/kubectl" || { echo "the check cannot run: no room for its kubectl shim" >&2; exit 70; }
+flag="$dir/noanswer"; calls="$dir/calls"; : >"$flag"; : >"$calls"
+ok=0; probeerr=""
+for _ in 1 2; do
+  if probeerr="$("$real" get --raw /version --request-timeout=5s 2>&1 >/dev/null)"; then ok=1; break; fi
+  sleep 1
+done
+if [ "$ok" = 0 ]; then
+  read -r first <<<"$probeerr"
+  echo "the API server did not answer before the check ran, so the result is unknown: ${first:0:160}" >&2
+  exit 70
+fi
+export KUBECTL_REAL="$real" KUBECTL_FLAG="$flag" KUBECTL_CALLS="$calls"
+PATH="$dir:$PATH" bash "$script"
+rc=$?
+if [ -s "$flag" ]; then
+  read -r first <"$flag"
+  echo "a kubectl call of this check got no answer from the cluster, so the result is unknown whatever the script returned (exit $rc): ${first:0:160}" >&2
+  exit 70
+fi
+if [ ! -s "$calls" ]; then
+  echo "the check asked the cluster nothing, so the result is unknown whatever the script returned (exit $rc)" >&2
+  exit 70
+fi
+exit "$rc"

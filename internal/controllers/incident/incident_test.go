@@ -525,7 +525,7 @@ func TestStartCheck(t *testing.T) {
 	if got := pod.Annotations[annotationIncidentName]; got != inc.Name {
 		t.Errorf("incident annotation = %q", got)
 	}
-	if d := cmp.Diff([]string{"bash", "/check/check.sh"}, pod.Spec.Containers[0].Command); d != "" {
+	if d := cmp.Diff([]string{"bash", "/check/wrapper.sh", "/check/check.sh"}, pod.Spec.Containers[0].Command); d != "" {
 		t.Errorf("command (-want +got):\n%s", d)
 	}
 	if got := cm.Data[scriptKey]; got != inc.Status.HowToFix.Precondition {

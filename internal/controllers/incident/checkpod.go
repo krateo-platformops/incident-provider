@@ -1,6 +1,7 @@
 package incident
 
 import (
+	_ "embed"
 	"fmt"
 	"os"
 	"strings"
@@ -50,9 +51,26 @@ const (
 	kubeconfigVolume = "kubeconfig"
 	scriptDir        = "/check"
 	scriptKey        = "check.sh"
-	kubeconfigDir    = "/kube"
-	kubeconfigKey    = "config"
+	// wrapperKey and shimKey are two more keys of a check's ConfigMap: what the check pod runs (wrapper.sh <script>) and the
+	// kubectl it puts first in the script's PATH. They are fixed text of this controller, not of the chart or the image.
+	wrapperKey    = "wrapper.sh"
+	shimKey       = "kubectl"
+	kubeconfigDir = "/kube"
+	kubeconfigKey = "config"
 )
+
+//go:embed wrapper.sh
+var wrapperText string
+
+//go:embed kubectl-shim.sh
+var shimText string
+
+// wrapped makes a check pod run its script through the wrapper: the result of the script counts only if the cluster answered
+// every kubectl call it made; otherwise the run ends with exit 70, which is unknown (see known). Apply pods are not wrapped.
+func wrapped(pod *corev1.Pod) {
+	c := &pod.Spec.Containers[0]
+	c.Command = []string{"bash", scriptDir + "/" + wrapperKey, scriptDir + "/" + scriptKey}
+}
 
 // CheckPods builds the pods that run precondition and verify.
 type CheckPods struct {
@@ -131,6 +149,7 @@ func (p CheckPods) meta(inc *v1alpha1.Incident, name string, s v1alpha1.Script) 
 // Pod is the check pod for the run of a script that became due a poll interval after from.
 func (p CheckPods) Pod(inc *v1alpha1.Incident, s v1alpha1.Script, from time.Time) *corev1.Pod {
 	pod := p.sandbox(p.meta(inc, checkName(inc, s, from), s), p.Timeout)
+	wrapped(pod)
 	pod.Spec.AutomountServiceAccountToken = ptr.To(true)
 	p.identify(inc, pod)
 	return pod
@@ -217,7 +236,7 @@ func (p CheckPods) sandbox(m metav1.ObjectMeta, timeout time.Duration) *corev1.P
 func (p CheckPods) ConfigMap(inc *v1alpha1.Incident, pod *corev1.Pod, s v1alpha1.Script) *corev1.ConfigMap {
 	m := p.meta(inc, pod.Name, s)
 	m.OwnerReferences = ownedBy(pod)
-	return &corev1.ConfigMap{ObjectMeta: m, Data: map[string]string{scriptKey: scriptBody(p.Tenancy, inc, s)}}
+	return &corev1.ConfigMap{ObjectMeta: m, Data: map[string]string{scriptKey: scriptBody(p.Tenancy, inc, s), wrapperKey: wrapperText, shimKey: shimText}}
 }
 
 // applyName names the pod, kubeconfig Secret and ConfigMap of an IncidentApply's run. One run per
