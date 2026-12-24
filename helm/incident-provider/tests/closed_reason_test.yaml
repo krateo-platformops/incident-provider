@@ -48,9 +48,8 @@ tests:
           path: spec.matchConstraints.matchPolicy
           value: Equivalent
         documentIndex: 0
-      - equal:
+      - notExists:
           path: spec.matchConditions
-          value: []
         documentIndex: 0
   - it: lets exactly the listed writers through
     template: templates/closedreason.yaml
