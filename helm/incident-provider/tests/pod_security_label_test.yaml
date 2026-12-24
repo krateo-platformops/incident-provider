@@ -1,0 +1,62 @@
+# Two writers of one label undo each other: the chart's pod-security label on its namespaces and the platform's (a vCluster with
+# policies.podSecurityStandard rewrites enforce on EVERY namespace) kept the release being redeployed about three times a minute.
+# With the setting empty the chart writes no pod-security label at all; the records namespace is kept free of pods by a quota
+# that does not depend on any label.
+suite: pod-security labels belong to the platform where it sets them
+templates:
+  - templates/records.yaml
+  - templates/checks.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+set:
+  checks.networkPolicy.apiServerEgress: external
+tests:
+  - it: default, the records namespace keeps enforce restricted and a quota holds every pod out
+    template: templates/records.yaml
+    documentSelector: {path: kind, value: Namespace}
+    asserts:
+      - equal: {path: 'metadata.labels["pod-security.kubernetes.io/enforce"]', value: restricted}
+  - it: default, the quota allows no pod
+    template: templates/records.yaml
+    documentSelector: {path: kind, value: ResourceQuota}
+    asserts:
+      - equal: {path: spec.hard, value: {pods: "0"}}
+      - equal: {path: metadata.namespace, value: krateo-incident-records}
+  - it: default, the checks namespace keeps enforce restricted and enforce-version latest
+    template: templates/checks.yaml
+    documentSelector: {path: kind, value: Namespace}
+    asserts:
+      - equal: {path: 'metadata.labels["pod-security.kubernetes.io/enforce"]', value: restricted}
+      - equal: {path: 'metadata.labels["pod-security.kubernetes.io/enforce-version"]', value: latest}
+  - it: empty, the records namespace carries no pod-security label
+    template: templates/records.yaml
+    set: {apply.recordsNamespacePodSecurity: ""}
+    documentSelector: {path: kind, value: Namespace}
+    asserts:
+      - notExists: {path: 'metadata.labels["pod-security.kubernetes.io/enforce"]'}
+      - notExists: {path: 'metadata.labels["pod-security.kubernetes.io/warn"]'}
+      - equal: {path: 'metadata.labels["app.kubernetes.io/managed-by"]', value: Helm}
+  - it: empty, the quota is still there and still allows no pod
+    template: templates/records.yaml
+    set: {apply.recordsNamespacePodSecurity: ""}
+    documentSelector: {path: kind, value: ResourceQuota}
+    asserts:
+      - equal: {path: spec.hard, value: {pods: "0"}}
+  - it: empty, the checks namespace carries neither enforce nor enforce-version
+    template: templates/checks.yaml
+    set: {checks.namespacePodSecurity: ""}
+    documentSelector: {path: kind, value: Namespace}
+    asserts:
+      - notExists: {path: 'metadata.labels["pod-security.kubernetes.io/enforce"]'}
+      - notExists: {path: 'metadata.labels["pod-security.kubernetes.io/enforce-version"]'}
+  - it: no quota, no records namespace when the chart does not create it
+    template: templates/records.yaml
+    set: {apply.createRecordsNamespace: false}
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: a value that is not a pod-security level is refused
+    template: templates/records.yaml
+    set: {apply.recordsNamespacePodSecurity: strict}
+    asserts:
+      - failedTemplate: {}

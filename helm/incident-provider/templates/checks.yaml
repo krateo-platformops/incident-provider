@@ -6,8 +6,12 @@ metadata:
   name: {{ .Values.checks.namespace }}
   labels:
     {{- include "incident-provider.labels" . | nindent 4 }}
-    pod-security.kubernetes.io/enforce: restricted
+    {{- /* Written only when checks.namespacePodSecurity is set: where the platform labels every namespace itself, two
+         writers of one label undo each other (see values.yaml). */}}
+    {{- with .Values.checks.namespacePodSecurity }}
+    pod-security.kubernetes.io/enforce: {{ . | quote }}
     pod-security.kubernetes.io/enforce-version: latest
+    {{- end }}
 ---
 {{- end }}
 # The identity of the check pods: read-only, no Secrets.

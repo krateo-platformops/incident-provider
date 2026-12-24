@@ -174,6 +174,7 @@ tests:
         documentSelector: {path: metadata.namespace, value: krateo-system, matchMany: true}
   - it: creates the records namespace, and passes it to the controller
     template: templates/records.yaml
+    documentSelector: {path: kind, value: Namespace}
     asserts:
       - equal: {path: metadata.name, value: krateo-incident-records}
   - it: passes the records namespace given

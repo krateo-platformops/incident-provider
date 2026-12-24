@@ -752,6 +752,34 @@ func TestPodPassesRestrictedPodSecurity(t *testing.T) {
 	}
 }
 
+// TestPodPassesRestrictedWhateverTheTemplateAndTheNamespaceSay: the check pod meets restricted by what the controller
+// sets (runAsNonRoot, no privilege escalation, all capabilities dropped, a seccomp profile), not by the pod-security
+// label of its namespace. A platform may leave that label to its own floor (checks.namespacePodSecurity empty), and a
+// template that asks for the opposite is overruled.
+func TestPodPassesRestrictedWhateverTheTemplateAndTheNamespaceSay(t *testing.T) {
+	evaluator, err := policy.NewEvaluator(policy.DefaultChecks(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loose := CheckPods{Namespace: checksNamespace, Timeout: time.Minute, Tenancy: testTenancy, Template: corev1.PodSpec{
+		ServiceAccountName: "incident-check",
+		HostNetwork:        true,
+		SecurityContext:    &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(false)},
+		Containers: []corev1.Container{{
+			Name: "anything", Image: "img",
+			SecurityContext: &corev1.SecurityContext{
+				Privileged: ptr.To(true), AllowPrivilegeEscalation: ptr.To(true), RunAsNonRoot: ptr.To(false),
+				Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}},
+			},
+		}},
+	}}
+	p := loose.Pod(newIncident(v1alpha1.StateOpen), v1alpha1.ScriptPrecondition, time.Time{})
+	lv := psaapi.LevelVersion{Level: psaapi.LevelRestricted, Version: psaapi.LatestVersion()}
+	if r := policy.AggregateCheckResults(evaluator.EvaluatePod(lv, &p.ObjectMeta, &p.Spec)); !r.Allowed {
+		t.Errorf("a check pod built from a template that asks for the opposite violates restricted: %s", r.ForbiddenDetail())
+	}
+}
+
 // alertReader answers every Alert read with err.
 type alertReader struct {
 	client.Reader

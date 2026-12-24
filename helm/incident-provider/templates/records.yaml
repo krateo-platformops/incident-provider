@@ -6,5 +6,22 @@ metadata:
   name: {{ .Values.apply.recordsNamespace }}
   labels:
     {{- include "incident-provider.labels" . | nindent 4 }}
-    pod-security.kubernetes.io/enforce: restricted
+    {{- /* The pod-security label is written only when apply.recordsNamespacePodSecurity is set: on a platform that
+         sets this label on every namespace itself (a vCluster with policies.podSecurityStandard), two writers of one
+         label undo each other and the release is redeployed over and over. The quota below is what keeps pods out. */}}
+    {{- with .Values.apply.recordsNamespacePodSecurity }}
+    pod-security.kubernetes.io/enforce: {{ . | quote }}
+    {{- end }}
+---
+# No pod belongs in the records namespace, whatever its pod-security label says or who wrote it.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "incident-provider.name" . }}-no-pods
+  namespace: {{ .Values.apply.recordsNamespace }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+spec:
+  hard:
+    pods: "0"
 {{- end }}

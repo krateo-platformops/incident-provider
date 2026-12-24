@@ -82,7 +82,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `apply.ttl` | `720h` | how long a finished IncidentApply is kept |
 | `apply.credentialsNamespace` | `""` (the release namespace) | where authn writes `<username>-clientconfig` |
 | `checks.namespace` | `krateo-incident-checks` | where check and apply pods run |
-| `checks.createNamespace` | `true` | create it, with `pod-security.kubernetes.io/enforce: restricted` |
+| `checks.createNamespace`, `checks.namespacePodSecurity` | `true`, `restricted` | create it, with `pod-security.kubernetes.io/enforce: restricted` (and `enforce-version: latest`); empty `checks.namespacePodSecurity` writes no pod-security label, for a platform that labels every namespace itself (a vCluster with `policies.podSecurityStandard` does, and two writers of one label are redeployed over and over) |
 | `checks.timeoutSeconds` | `60` | the check deadline |
 | `checks.serviceAccount` | `incident-check` | the check pods' identity |
 | `checks.clusterRoles` | `[view]` | cluster roles bound to it besides `incident-provider-check-reader` |
@@ -90,6 +90,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.image.*` | `ghcr.io/krateo-platformops/incident-provider-check`, appVersion | bash, kubectl and jq |
 | `checks.platformNamespaces` | the release namespace | namespaces whose incidents run under the platform identity; everything else is a tenant. Only alert-provider's home namespace until alert-provider has the same list |
 | `apply.recordsNamespace`, `apply.createRecordsNamespace` | `krateo-incident-records`, `true` | namespace holding the output of tenant IncidentApply runs (tenants cannot read it) |
+| `apply.recordsNamespacePodSecurity` | `restricted` | the `pod-security.kubernetes.io/enforce` label on the records namespace; empty writes none (see `checks.namespacePodSecurity`). A ResourceQuota `pods: 0` keeps every pod out of that namespace whichever label wins |
 | `checks.tenant.subjectGroupPrefix` | empty | adds Group `<prefix><namespace>` to each tenant RoleBinding |
 | `checks.tenant.namespacePatterns` | empty | regular expressions of the namespaces tenants get; `apply.recordsNamespace` may match none |
 | `checks.tenant.identityGrace` | `24h` | how long a tenant namespace keeps its identity after its last live confined incident |
@@ -145,7 +146,10 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
     moment, in a control-plane repair), the render is refused and the live policy
     stays as it is until the next one.
   - `cilium`: for a Cilium cluster, where an ipBlock does not select the apiserver
-    when its address is a node's. The NetworkPolicy allows no egress, as in
+    when its address is a node's (measured on kind with Cilium 1.20, where the apiserver runs on a
+    node of the cluster: an ipBlock with the endpoint address and its port was blocked, before and
+    after an apiserver restart; where the endpoint is not a node this was not measured, so `address`
+    may work there). The NetworkPolicy allows no egress, as in
     `external`, and the chart renders one more object beside it, a
     `CiliumNetworkPolicy` named `<release>-checks-apiserver` in `checks.namespace`:
     the same pods (`app.kubernetes.io/component: incident-check`), egress only to
