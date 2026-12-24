@@ -13,19 +13,16 @@ real="$(command -v kubectl)" || { echo "the check cannot run: kubectl is not in 
 mkdir -p "$dir" && cp "$here/kubectl" "$dir/kubectl" && chmod 0755 "$dir/kubectl" || { echo "the check cannot run: no room for its kubectl shim" >&2; exit 70; }
 flag="$dir/noanswer"; calls="$dir/calls"; : >"$flag"; : >"$calls"
 ok=0; probeerr=""
+limit=(); command -v timeout >/dev/null && limit=(timeout 10)
 for _ in 1 2; do
-  if probeerr="$("$real" get --raw /version --request-timeout=5s 2>&1 >/dev/null)"; then ok=1; break; fi
+  # no --request-timeout here: with that flag kubectl stops using the pod's in-cluster configuration and dials localhost:8080
+  if probeerr="$(${limit[@]+"${limit[@]}"} "$real" get --raw /version 2>&1 >/dev/null)"; then ok=1; break; fi
   sleep 1
 done
 if [ "$ok" = 0 ]; then
   read -r first <<<"$probeerr"
   token=missing; [ -r /var/run/secrets/kubernetes.io/serviceaccount/token ] && token=present
   # TEMPORARY diagnostics, removed before the PR leaves draft
-  v1="$("$real" get --raw /version 2>&1 >/dev/null | head -c 120)"
-  v2="$("$real" get --raw /version --request-timeout=5s 2>&1 >/dev/null | head -c 120)"
-  v3="$("$real" get --raw /version -v=8 2>&1 >/dev/null | grep -iE 'config|loader|localhost|8080|serviceaccount|token' | head -c 500 | tr '\n' '|')"
-  v4="$(env | grep -E '^(KUBE|HOME|PATH)' | sed 's/=.*token.*/=<>/' | head -c 300 | tr '\n' '|')"
-  echo "DIAG1 plain=$v1" >&2; echo "DIAG2 timeout=$v2" >&2; echo "DIAG3 $v3" >&2; echo "DIAG4 $v4" >&2
   echo "the API server did not answer before the check ran, so the result is unknown: ${first:0:160} (kubectl ${real}, KUBERNETES_SERVICE_HOST ${KUBERNETES_SERVICE_HOST:-unset}, service account token ${token})" >&2
   exit 70
 fi
