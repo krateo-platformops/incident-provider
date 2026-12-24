@@ -42,10 +42,10 @@ jobs:
         run: hack/e2e-tenant-confinement.sh
       - name: Only the configured writers set the closed-reason annotation, with a planted control
         run: hack/e2e-closed-reason.sh
-      - name: The check network rule does not change when the chart is upgraded again (port and address), with a planted control
+      - name: The check network rule does not change when the chart is written again (port, address and external), with a planted control
         run: |
-          hack/e2e-checks-policy-stable.sh port address
-          if PLANT=1 hack/e2e-checks-policy-stable.sh port; then echo "the planted empty egress was not seen"; exit 1; fi
+          hack/e2e-checks-policy-stable.sh port address external
+          if PLANT=1 hack/e2e-checks-policy-stable.sh external; then echo "the planted empty egress was not seen"; exit 1; fi
 
 
   cilium-apiserver-egress:
