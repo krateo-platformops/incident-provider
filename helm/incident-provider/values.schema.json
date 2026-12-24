@@ -56,7 +56,8 @@
         "ttl": { "type": "string", "pattern": "^[0-9]+(ns|us|ms|s|m|h)$" },
         "credentialsNamespace": { "type": "string" },
         "recordsNamespace": { "type": "string", "minLength": 1, "description": "Namespace holding the output of tenant IncidentApply runs. Tenants must not read it." },
-        "createRecordsNamespace": { "type": "boolean" }
+        "createRecordsNamespace": { "type": "boolean" },
+        "recordsNamespacePodSecurity": { "type": "string", "enum": ["", "privileged", "baseline", "restricted"], "description": "Pod-security enforce label the chart writes on the records namespace; empty: not written (the platform labels it). A ResourceQuota pods: 0 keeps pods out either way." }
       }
     },
     "closedReason": {
@@ -77,6 +78,7 @@
       "properties": {
         "namespace": { "type": "string", "minLength": 1 },
         "createNamespace": { "type": "boolean" },
+        "namespacePodSecurity": { "type": "string", "enum": ["", "privileged", "baseline", "restricted"], "description": "Pod-security enforce label (with enforce-version latest) the chart writes on the checks namespace; empty: not written (the platform labels it)." },
         "platformNamespaces": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },

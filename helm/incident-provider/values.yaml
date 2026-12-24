@@ -71,6 +71,11 @@ apply:
   # state of its apply and no output, by design.
   recordsNamespace: krateo-incident-records
   createRecordsNamespace: true
+  # The pod-security label (enforce) the chart writes on the records namespace. Empty: the chart does not write it.
+  # A platform that labels every namespace itself, such as a vCluster with policies.podSecurityStandard, sets it
+  # to empty: two writers of one label undo each other and the release is redeployed about three times a minute.
+  # Nothing is lost: a ResourceQuota (pods: 0) keeps every pod out of the namespace whichever label wins.
+  recordsNamespacePodSecurity: restricted
 
 # Who may write the annotation observability.krateo.io/closed-reason on an Incident. It is what makes
 # resolution.by analysis-failed or alert-recovered instead of user, and an annotation says nothing about
@@ -101,6 +106,10 @@ checks:
   # pods reaches no service account but those.
   namespace: krateo-incident-checks
   createNamespace: true
+  # The pod-security label (enforce, with enforce-version latest) the chart writes on the checks namespace. Empty: the
+  # chart does not write it, for a platform that labels every namespace itself (see apply.recordsNamespacePodSecurity).
+  # Check pods run here and are built for restricted whatever the label is; with it empty the platform's label is the floor.
+  namespacePodSecurity: restricted
   # Deadline of one check run (the pod's activeDeadlineSeconds).
   timeoutSeconds: 60
   serviceAccount: incident-check
