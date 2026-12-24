@@ -9,9 +9,8 @@ tests:
   - it: allows no egress
     documentSelector: {path: kind, value: NetworkPolicy}
     asserts:
-      - equal:
+      - notExists:
           path: spec.egress
-          value: []
   - it: renders the CiliumNetworkPolicy on the cilium mode, because nothing can be asked of a cluster
     set:
       checks.networkPolicy.apiServerEgress: cilium

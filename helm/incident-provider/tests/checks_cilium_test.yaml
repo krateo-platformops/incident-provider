@@ -62,7 +62,7 @@ tests:
     documentSelector: {path: kind, value: NetworkPolicy}
     asserts:
       - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
-      - equal: {path: spec.egress, value: []}
+      - notExists: {path: spec.egress}
       - notExists: {path: spec.ingress}
       - equal: {path: spec.podSelector, value: {matchLabels: {app.kubernetes.io/component: incident-check}}}
   - it: renders one NetworkPolicy and one CiliumNetworkPolicy, in that order, and nothing after them

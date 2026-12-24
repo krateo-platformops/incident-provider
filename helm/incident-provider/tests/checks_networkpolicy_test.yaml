@@ -158,7 +158,7 @@ tests:
       checks.networkPolicy.apiServerEgress: external
     documentSelector: {path: kind, value: NetworkPolicy}
     asserts:
-      - equal: {path: spec.egress, value: []}
+      - notExists: {path: spec.egress}
       - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
   - it: refuses port mode without a port
     set:

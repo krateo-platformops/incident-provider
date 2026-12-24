@@ -17,7 +17,7 @@ spec:
     matchPolicy: {{ (include "incident-provider.closedReasonPolicySpec" . | fromJson).matchPolicy }}
     resourceRules:
       {{- (include "incident-provider.closedReasonPolicySpec" . | fromJson).resourceRules | toYaml | nindent 6 }}
-  matchConditions: []
+  {{- /* no `matchConditions: []`: the API server drops an empty list when it saves the object and counts it as a change on every write */}}
   variables:
     {{- (include "incident-provider.closedReasonPolicySpec" . | fromJson).variables | toYaml | nindent 4 }}
   validations:
