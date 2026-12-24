@@ -20,6 +20,9 @@ done
 if [ "$ok" = 0 ]; then
   read -r first <<<"$probeerr"
   token=missing; [ -r /var/run/secrets/kubernetes.io/serviceaccount/token ] && token=present
+  # TEMPORARY diagnostics, removed before the PR leaves draft
+  dv="$("$real" get --raw /version --request-timeout=5s -v=6 2>&1 >/dev/null | head -c 300 | tr '\n' '|')"
+  echo "DIAG port=${KUBERNETES_SERVICE_PORT:-unset} kubeconfig=${KUBECONFIG:-unset} home=${HOME:-unset} pwd=$PWD ls=$(ls -d "${HOME:-/nonexistent}/.kube" 2>&1 | head -c 60) v6=$dv" >&2
   echo "the API server did not answer before the check ran, so the result is unknown: ${first:0:160} (kubectl ${real}, KUBERNETES_SERVICE_HOST ${KUBERNETES_SERVICE_HOST:-unset}, service account token ${token})" >&2
   exit 70
 fi
