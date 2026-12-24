@@ -42,6 +42,10 @@ jobs:
         run: hack/e2e-tenant-confinement.sh
       - name: Only the configured writers set the closed-reason annotation, with a planted control
         run: hack/e2e-closed-reason.sh
+      - name: The check network rule does not change when the chart is upgraded again (port and address), with a planted control
+        run: |
+          hack/e2e-checks-policy-stable.sh port address
+          if PLANT=1 hack/e2e-checks-policy-stable.sh port; then echo "the planted empty egress was not seen"; exit 1; fi
 
 
   cilium-apiserver-egress:
@@ -64,3 +68,7 @@ jobs:
         run: hack/kind-cilium-up.sh
       - name: The apiserver's port answers, the kubelet's of the same machine does not, with a planted control
         run: hack/e2e-cilium-apiserver-egress.sh
+      - name: The check network rules do not change when the chart is upgraded again (cilium), with a planted control
+        run: |
+          hack/e2e-checks-policy-stable.sh cilium
+          if PLANT=1 hack/e2e-checks-policy-stable.sh cilium; then echo "the planted empty egress was not seen"; exit 1; fi

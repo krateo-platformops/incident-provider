@@ -17,5 +17,5 @@ for ip in $want; do
 done
 out="$(render --set checks.networkPolicy.apiServerEgress=external)"
 if grep -q 'cidr:' <<<"$out"; then echo "FAIL: external mode names an address"; exit 1; fi
-grep -q 'egress: \[\]' <<<"$out" || { echo "FAIL: external mode does not render an empty egress"; exit 1; }
+if grep -q 'egress:' <<<"$out"; then echo "FAIL: external mode renders an egress key (an empty list is dropped when saved)"; exit 1; fi
 echo "PASS: external mode allows no egress of its own"

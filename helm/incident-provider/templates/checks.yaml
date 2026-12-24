@@ -165,7 +165,9 @@ spec:
           port: {{ int . }}
         {{- end }}
   {{- else if not $apiServer }}
-  egress: []
+  {{- /* Nothing to allow: leave `egress` out. policyTypes still names Egress, so it stays "no egress allowed". An empty list is
+       dropped by the API server when it saves the object, so the stored spec never matches the rendered one and every
+       reconcile would upgrade the release again. */}}
   {{- else }}
   egress:
     {{- range $apiServer }}
