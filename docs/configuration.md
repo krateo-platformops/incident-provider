@@ -128,7 +128,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   unknown too: "the check asked the cluster nothing". Not covered: a `kubectl` called by its absolute path (a script that uses only
   that is unknown for having asked nothing), and a call still running in the background when the script ends. The error text of a
   call arrives when the call ends, not while it runs. Apply pods are not wrapped. This protects against honest scripts that handle a
-  failure wrongly; it is not a boundary against a hostile script.
+  failure wrongly; it is not a boundary against a hostile script. A script that passes `--request-timeout` itself gets kubectl's refusal (with that flag kubectl stops using the pod's in-cluster configuration and dials localhost:8080), so a script bounds its time with `timeout`.
 - **Reach:** the apiserver and nothing else; no ingress. kubectl
   finds it from `KUBERNETES_SERVICE_HOST`, so the pods need no DNS, and they
   get none: the controller sets `dnsPolicy: None` with `127.0.0.1` as the only

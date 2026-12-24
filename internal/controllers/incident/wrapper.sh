@@ -22,7 +22,6 @@ done
 if [ "$ok" = 0 ]; then
   read -r first <<<"$probeerr"
   token=missing; [ -r /var/run/secrets/kubernetes.io/serviceaccount/token ] && token=present
-  # TEMPORARY diagnostics, removed before the PR leaves draft
   echo "the API server did not answer before the check ran, so the result is unknown: ${first:0:160} (kubectl ${real}, KUBERNETES_SERVICE_HOST ${KUBERNETES_SERVICE_HOST:-unset}, service account token ${token})" >&2
   exit 70
 fi
