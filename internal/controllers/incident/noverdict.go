@@ -182,6 +182,7 @@ func (p CheckPods) ProbePod(inc *v1alpha1.Incident) *corev1.Pod {
 	m.Labels[labelProbe] = "true"
 	m.Annotations[annotationProbeAnalysis] = analysisID(inc)
 	pod := p.sandbox(m, p.Timeout)
+	wrapped(pod)
 	pod.Spec.AutomountServiceAccountToken = ptr.To(true)
 	p.identify(inc, pod)
 	return pod
