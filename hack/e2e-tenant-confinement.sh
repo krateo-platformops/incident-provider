@@ -321,7 +321,7 @@ echo "== the output of a tenant apply goes to the records namespace, and the ten
 need kubectl create namespace tenant-f
 # A login as authn issues it: a client certificate of the cluster CA for the user, in the Secret
 # <user>-clientconfig. The key never touches a disk: it lives in this shell and in that Secret.
-key="$(openssl genrsa 2048 2>/dev/null)" || fail "cannot make a key"
+key="$(openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null)" || fail "cannot make a key"
 csr="$(openssl req -new -key <(printf '%s\n' "$key") -subj /CN=alice 2>/dev/null)" || fail "cannot make a request"
 need kubectl apply -f - <<YAML
 apiVersion: certificates.k8s.io/v1
