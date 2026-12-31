@@ -311,10 +311,10 @@ default), holding only the check pods and their read-only service account:
 
 - the script from a ConfigMap owned by the pod, run with bash; the image has
   bash, kubectl and jq;
-- the service account `incident-check`, bound to `view` and to
-  `incident-provider-check-reader`, which reads every resource but Secrets
-  and subresources, its rules kept current from discovery by the controller;
-  no writes;
+- the service account `incident-check`, with a role of its own,
+  `incident-provider-check-reader`: every resource but Secrets and
+  subresources, and a pod's log, its rules kept current from discovery by the
+  controller; no writes;
 - no DNS, and a NetworkPolicy allowing egress to the apiserver only, and no
   ingress (effective only where the cluster enforces NetworkPolicy; see
   [configuration](./configuration.md));

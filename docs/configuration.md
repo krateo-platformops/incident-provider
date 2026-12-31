@@ -85,7 +85,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.createNamespace`, `checks.namespacePodSecurity` | `true`, `restricted` | create it, with `pod-security.kubernetes.io/enforce: restricted` (and `enforce-version: latest`); empty `checks.namespacePodSecurity` writes no pod-security label, for a platform that labels every namespace itself (a vCluster with `policies.podSecurityStandard` does, and two writers of one label are redeployed over and over) |
 | `checks.timeoutSeconds` | `60` | the check deadline |
 | `checks.serviceAccount` | `incident-check` | the check pods' identity |
-| `checks.clusterRoles` | `[view]` | cluster roles bound to it besides `incident-provider-check-reader` |
+| `checks.clusterRoles` | `[]` | more cluster roles bound to it besides `incident-provider-check-reader` |
 | `checks.readerRefresh` | `5m` | how often the controller rewrites `incident-provider-check-reader` from discovery |
 | `checks.image.*` | `ghcr.io/krateo-platformops/incident-provider-check`, appVersion | bash, kubectl and jq |
 | `checks.platformNamespaces` | the release namespace | namespaces whose incidents run under the platform identity; everything else is a tenant. Only alert-provider's home namespace until alert-provider has the same list |
@@ -105,7 +105,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 
 - **Read:** `get`, `list`, `watch` on every resource the API server serves,
   in every group, except Secrets (in any group) and subresources, through
-  `incident-provider-check-reader`; plus `view`, which adds pods' logs. RBAC
+  `incident-provider-check-reader`, plus `get` on a pod's log. RBAC
   cannot subtract, and a wildcard would include Secrets, so the controller
   writes that role's rules from discovery, at start and every
   `checks.readerRefresh`: a resource installed later becomes readable within
@@ -113,6 +113,15 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   Subresources stay out because they read past the object: a node's, pod's or
   service's `proxy` reaches endpoints other than the apiserver. Nothing grants
   writes.
+- **What a check may print:** names, counts, states and times. The first bytes of
+  what an unknown run printed are kept in the Incident (`lastChecks.*.output`,
+  at most 512 bytes, and the start of it in the condition `ChecksUnknown`) and, after a
+  first run without a verdict, in the request for a new analysis. Everybody who
+  may read the Incident reads them. A pod's log can hold anything the program
+  wrote: personal data, addresses, a password or a token. So a script reads a log to
+  decide and never prints lines of it: `kubectl logs ... | grep -c <pattern>`
+  or `grep -q`, not `kubectl logs ... | tail`. The same goes for ConfigMaps and
+  whole objects (`-o yaml`).
 - **A check that got no answer from the cluster is reported as unknown.** A check pod does not run the script directly: it runs the
   controller's own `wrapper.sh` (a key of the check's ConfigMap, like the script; no new image), which first asks the API server
   `/version` (a question every identity may ask, so it needs no right) and runs the script with a `kubectl` first in its `PATH`. That

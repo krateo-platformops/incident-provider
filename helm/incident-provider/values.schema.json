@@ -109,12 +109,13 @@
         "serviceAccount": { "type": "string", "minLength": 1 },
         "clusterRoles": {
           "type": "array",
+          "description": "More cluster roles for the check service account, by name. None by default.",
           "items": { "type": "string" }
         },
         "readerRefresh": {
           "type": "string",
           "pattern": "^[0-9]+(ns|us|ms|s|m|h)$",
-          "description": "How often the controller rewrites the check reader ClusterRole from discovery: reads on every resource but Secrets and subresources."
+          "description": "How often the controller rewrites the check reader ClusterRole from discovery: reads on every resource but Secrets and subresources, and get on a pod's log."
         },
         "image": {
           "type": "object",

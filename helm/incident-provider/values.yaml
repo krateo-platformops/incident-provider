@@ -113,13 +113,14 @@ checks:
   # Deadline of one check run (the pod's activeDeadlineSeconds).
   timeoutSeconds: 60
   serviceAccount: incident-check
-  # Cluster roles the check service account is bound to, besides incident-provider-check-reader.
-  # view adds pods' logs to what that role reads.
-  clusterRoles:
-    - view
+  # More cluster roles for the check service account, by name. None by default: incident-provider-check-reader
+  # already reads every resource but Secrets, and pods' logs. Whatever a role named here may read, every check of a
+  # platform incident may read and print. Kubernetes' own roles (view, edit, admin) grow with every aggregated role a cluster
+  # installs, so name a role of your own instead.
+  clusterRoles: []
   # How often the controller rewrites the incident-provider-check-reader ClusterRole from
   # discovery: get, list and watch on every resource the API server serves except Secrets and
-  # subresources, so a resource installed later becomes readable within this interval.
+  # subresources, and get on a pod's log, so a resource installed later becomes readable within this interval.
   readerRefresh: 5m
   # The identity of tenant incidents' checks: one service account per tenant namespace in the checks
   # namespace, and one RoleBinding "incident-check" in the tenant namespace to the ClusterRole

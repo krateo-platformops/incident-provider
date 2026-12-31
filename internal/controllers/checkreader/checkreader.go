@@ -1,6 +1,7 @@
 // Package checkreader keeps the check pods' read access current. The rules of one ClusterRole,
 // bound to the check service account, grant get, list and watch on every resource the API server
-// serves except Secrets, rewritten from discovery so a resource installed later is readable too.
+// serves except Secrets, and get on a pod's log, rewritten from discovery so a resource installed
+// later is readable too.
 package checkreader
 
 import (
@@ -89,7 +90,7 @@ func (r *refresher) sync(ctx context.Context) error {
 	var errs []error
 	if r.o.Role != "" {
 		errs = append(errs, r.write(ctx, r.o.Role, func(cur []rbacv1.PolicyRule) []rbacv1.PolicyRule {
-			return withKept(Rules(lists), cur, failed)
+			return append(withKept(Rules(lists), cur, failed), PodLogRule())
 		}))
 	}
 	if r.o.TenantRole != "" {
@@ -141,7 +142,7 @@ func NamespacedRules(lists []*metav1.APIResourceList) []rbacv1.PolicyRule {
 	return rulesOf(lists, true)
 }
 
-// PodLogRule is the one subresource the tenant role grants: reading a pod's log.
+// PodLogRule is the one subresource either role grants: reading a pod's log.
 func PodLogRule() rbacv1.PolicyRule {
 	return rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}}
 }
@@ -184,7 +185,7 @@ func withKept(want, current []rbacv1.PolicyRule, failed []string) []rbacv1.Polic
 	}
 	for _, rule := range current {
 		if !slices.Equal(rule.Verbs, verbs) {
-			// Not a read rule of discovery's: the tenant role's pods/log rule.
+			// Not a read rule of discovery's: the pods/log rule.
 			continue
 		}
 		for _, g := range rule.APIGroups {

@@ -40,7 +40,7 @@ subjects:
     namespace: {{ $.Values.checks.namespace }}
 {{- end }}
 ---
-# Read access to every resource the API server serves except Secrets and subresources. The
+# Read access to every resource the API server serves except Secrets and subresources, plus get on a pod's log. The
 # controller writes the rules from discovery and keeps them current: RBAC cannot subtract, and a
 # wildcard would include Secrets. The chart sets no rules, so reconciling the release keeps them.
 apiVersion: rbac.authorization.k8s.io/v1
