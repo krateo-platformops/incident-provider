@@ -120,7 +120,7 @@
         "readerRefresh": {
           "type": "string",
           "pattern": "^[0-9]+(ns|us|ms|s|m|h)$",
-          "description": "How often the controller rewrites the check reader ClusterRole from discovery: reads on every resource but Secrets and subresources, and get on a pod's log."
+          "description": "How often the controller rewrites the check reader ClusterRole from discovery: reads on every resource but Secrets and subresources."
         },
         "image": {
           "type": "object",

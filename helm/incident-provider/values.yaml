@@ -121,8 +121,8 @@ checks:
   timeoutSeconds: 60
   serviceAccount: incident-check
   # More cluster roles for the check service account, by name. None by default: incident-provider-check-reader
-  # already reads every resource but Secrets; pods' logs follow podLogNamespaces above, and a role named here that grants
-  # pods/log opens them in every namespace again. Whatever a role named here may read, every check of a
+  # already reads every resource but Secrets; pods' logs follow podLogNamespaces above. A role named here that holds pods/log
+  # grants access to logs in all namespaces; only for administrators. Whatever a role named here may read, every check of a
   # platform incident may read and print. Kubernetes' own roles (view, edit, admin, cluster-admin) are refused: they grow with
   # every role a cluster adds to them. Name a role of your own instead.
   clusterRoles: []

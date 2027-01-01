@@ -89,7 +89,7 @@ alert-provider's home namespace until alert-provider has the same list.
 Where the platform check service account may read pods' logs, as JSON {"bind": [...], "missing": [...]}.
 checks.podLogNamespaces as written, or the platform namespaces when it is left out. A RoleBinding needs its namespace:
 one that was named and does not exist refuses the render, before anything changes; one that only came from the default is
-left out and reported, because nobody asked for its logs. A render without a cluster (the namespace kube-system is not
+left out and reported, because nobody asked for its logs. The checks namespace counts as there when this chart creates it. A render without a cluster (the namespace kube-system is not
 found) cannot tell, and binds all.
 */}}
 {{- define "incident-provider.podLogNamespaces" -}}
@@ -99,7 +99,8 @@ found) cannot tell, and binds all.
 {{- $bind := list }}{{- $missing := list }}
 {{- range $want }}
 {{- $ns := dict }}{{- if $cluster }}{{- $ns = lookup "v1" "Namespace" "" . }}{{- end }}
-{{- if or (not $cluster) (eq . $.Release.Namespace) (and $ns (not $ns.metadata.deletionTimestamp)) }}
+{{- $own := and $.Values.checks.createNamespace (eq . $.Values.checks.namespace) }}
+{{- if or (not $cluster) (eq . $.Release.Namespace) $own (and $ns (not $ns.metadata.deletionTimestamp)) }}
 {{- $bind = append $bind . }}
 {{- else if $named }}
 {{- fail (printf "checks.podLogNamespaces names %s, and there is no such namespace (or it is being deleted). Create it first, or take it out of the list." .) }}

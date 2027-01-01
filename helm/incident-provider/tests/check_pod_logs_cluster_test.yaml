@@ -43,3 +43,15 @@ tests:
       checks.podLogNamespaces: [going]
     asserts:
       - failedTemplate: {errorPattern: 'checks\.podLogNamespaces names going'}
+  - it: the checks namespace may be named before it exists when this chart creates it
+    set:
+      checks.podLogNamespaces: [krateo-incident-checks]
+    documentSelector: {path: kind, value: RoleBinding}
+    asserts:
+      - equal: {path: metadata.namespace, value: krateo-incident-checks}
+  - it: and is refused when the chart does not create it
+    set:
+      checks.podLogNamespaces: [krateo-incident-checks]
+      checks.createNamespace: false
+    asserts:
+      - failedTemplate: {errorPattern: 'checks\.podLogNamespaces names krateo-incident-checks'}

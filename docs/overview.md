@@ -93,7 +93,10 @@ copies nothing of what a check prints: not into the incident, its conditions, an
 event, its own log or a request for a new analysis. Run the script to see it. The incident stays in its state:
 stuck is now visible, not silent. `spec.applied`, `spec.closed`,
 `spec.reanalysis` (new scripts) or an IncidentApply run that exits `0` moves
-it; the condition then turns `False`, reason `ChecksResumed`. An unknown
+it; the condition then turns `False`, reason `ChecksResumed`. A script that
+stopped because it may not read a pod's log runs again by itself when the
+controller starts, which the chart makes it do when `checks.podLogNamespaces`
+changes. An unknown
 result recorded by 0.7.0 or earlier starts its streak at its `since`, so an incident
 stuck for longer than `noVerdictFor` stops at its next run.
 

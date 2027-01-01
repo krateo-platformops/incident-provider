@@ -1,0 +1,15 @@
+suite: the controller starts again when the namespaces whose logs the checks may read change
+templates:
+  - templates/deployment.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+tests:
+  - it: the pod names the default list
+    asserts:
+      - equal: {path: 'spec.template.metadata.annotations["checksum/pod-log-namespaces"]', value: 70f8b5825fe27a7117636a47c238c277e0a3fe7ee4de140917dbf647ac68739b} # krateo-system
+  - it: and another list
+    set:
+      checks.podLogNamespaces: [krateo-system, logs-b]
+    asserts:
+      - equal: {path: 'spec.template.metadata.annotations["checksum/pod-log-namespaces"]', value: 37fe16dd6914fed1405d5f48103d92b7c1a7f9d1d534176378ac43d858e1ceb1} # krateo-system,logs-b

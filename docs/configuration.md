@@ -119,13 +119,19 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   `incident-provider-check-logs` (`get` on `pods/log`, nothing else) is bound by
   a RoleBinding in each. A script that reads a log elsewhere ends as unknown,
   never as a verdict, with the reason "the script may not read pods' logs in
-  that namespace": write such a check from the pod's status and its events. A
+  that namespace": write such a check from the pod's status and its events. When
+  the list changes, the chart restarts the controller, and a check that had
+  stopped for that reason runs again by itself; if it still may not read the
+  log, it stops again after `noVerdictRuns` runs. A
   namespace you name must exist, or the install or upgrade is refused before
   anything changes. One that only comes from `checks.platformNamespaces` and does
   not exist is left out, named in the release notes and in the annotation
   `observability.krateo.io/pod-log-namespaces-missing` of that role, and bound by
-  the next upgrade after it exists. A role in `checks.clusterRoles` that grants
-  `pods/log` opens the logs of every namespace again. Checks of tenant incidents
+  the next upgrade after it exists. **If you delete a namespace you named, take
+  it out of the list first:** otherwise every later upgrade is refused until it
+  is out or the namespace exists again. A role in `checks.clusterRoles` that
+  holds `pods/log` grants access to logs in all namespaces; only for
+  administrators. Checks of tenant incidents
   read the logs of their own namespace, as before.
 - **What a check may print:** names, counts, states and times. What it prints
   is stored nowhere: the Incident, its conditions and the request for a new

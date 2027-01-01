@@ -115,7 +115,7 @@ run with a verdict.
 |---|---|---|
 | `True` | `PreconditionNoVerdict` | the precondition gave no verdict for `noVerdictRuns` runs in a row or for `noVerdictFor`, so it no longer runs. The message has the run count, the last exit code or that there was none, and the controller's own reason, never what the run printed |
 | `True` | `VerifyNoVerdict` | the same for verify, while `Verifying` |
-| `False` | `ChecksResumed` | the script it named is no longer current: the state changed, a human applied again, or a reanalysis replaced the scripts |
+| `False` | `ChecksResumed` | the script it named is no longer current: the state changed, a human applied again, or a reanalysis replaced the scripts; or the script runs again, because its right to read pods' logs can have changed |
 
 It is absent until a script hits the bound.
 
