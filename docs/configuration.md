@@ -113,7 +113,8 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   that interval. A group discovery cannot read keeps the rules it had.
   Subresources stay out because they read past the object: a node's, pod's or
   service's `proxy` reaches endpoints other than the apiserver. Nothing grants
-  writes.
+  writes. An admission policy limits what the controller may write into the
+  role, see [below](#what-the-controller-may-write-into-the-read-roles).
 - **Pods' logs: only in a list of namespaces.** `checks.podLogNamespaces`
   names them; left out, they are those of `checks.platformNamespaces`. The role
   `incident-provider-check-logs` (`get` on `pods/log`, nothing else) is bound by
@@ -230,7 +231,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | cluster | `subjectaccessreviews` | create |
 | cluster | `alerts.observability.krateo.io` | get (whether an incident's Alert still exists; read past the cache, once a poll interval per `Open` or `Verifying` incident) |
 | cluster | `mutatingadmissionpolicies`, `mutatingadmissionpolicybindings` named `incidentapply-requested-by` | get |
-| cluster | the `clusterroles` named `incident-provider-check-reader` | get, update, escalate (its rules grant reads the controller does not hold) |
+| cluster | the `clusterroles` named `incident-provider-check-reader` and `incident-provider-check-reader-ns` | get, update, escalate (their rules grant reads the controller does not hold); what it may write into them is limited, see [below](#what-the-controller-may-write-into-the-read-roles) |
 | checks namespace | `pods`, `configmaps` | get, list, watch, create, delete |
 | checks namespace | `pods/log` | get |
 | checks namespace | `secrets` | create |
@@ -242,6 +243,37 @@ service account with any rights is the read-only check one. It reads Secrets
 only in the credentials namespace: every user's login credentials, as snowplow
 does, which lets it act as any user who has logged in. It uses them only to run
 an apply script someone asked for as that same user, and never as itself.
+
+### What the controller may write into the read roles
+
+The controller writes the rules of `incident-provider-check-reader` and
+`incident-provider-check-reader-ns` from discovery. The ValidatingAdmissionPolicy
+`incident-provider-read-roles` and its binding limit what it may write there.
+They apply to the controller's own account only; what an administrator writes is
+not looked at.
+
+| | Allowed |
+|---|---|
+| verbs | `get`, `list`, `watch` |
+| API groups, resources | by name, never `*`; never `secrets`, in any group |
+| subresources | `pods/log` with `get`, in a rule of its own, in `incident-provider-check-reader-ns` only |
+| `nonResourceURLs`, `resourceNames`, `aggregationRule` | none |
+| labels, annotations, owner references, finalizers | unchanged |
+| other ClusterRoles | none |
+
+A write outside these limits is refused, and so is one the policy cannot judge
+(`failurePolicy: Fail`). The role then keeps the rules it has. You see it in the
+controller's log (`check reader role not refreshed`, with the policy's reason)
+and as a Warning Event `ReadRoleRefused` on the ClusterRole, again at every
+`checks.readerRefresh` until the cause is gone:
+
+```sh
+kubectl get events -A --field-selector reason=ReadRoleRefused
+```
+
+An `aggregationRule` added to one of the two roles by hand has that effect, and
+the Event says so: take it out, and the next renewal writes the role again. To give the checks more than
+these reads, name a role of your own in `checks.clusterRoles`.
 
 ## Roles for people
 
@@ -340,9 +372,8 @@ An incident is a tenant's when its own `metadata.namespace` is not in `checks.pl
 - A ValidatingAdmissionPolicy (the chart needs Kubernetes 1.30 and refuses to render below it)
   lets the controller write only the RoleBinding `incident-check`, naming that ClusterRole, with
   exactly the namespace's service account (compared by exact name) (and group, if a prefix is set) as subjects, and never in a
-  platform namespace. The controller holds `bind` on that one role and no other. Residual risk: it
-  also holds `escalate` on the role, to write its rules from discovery, so a compromised controller
-  could widen them; it could already do the same to the cluster-wide reader.
+  platform namespace. The controller holds `bind` on that one role and no other. It writes that role's rules from
+  discovery, within [these limits](#what-the-controller-may-write-into-the-read-roles).
 - Invariant 1: `checks.platformNamespaces` holds nothing but alert-provider's home namespace
   until alert-provider has the same list. Invariant 2: text a tenant can read (an incident's
   `lastChecks` output, the `ChecksUnknown` message, an Event, a reanalysis feedback) is produced only
@@ -361,9 +392,8 @@ An incident is a tenant's when its own `metadata.namespace` is not in `checks.pl
   cluster serves, including custom resources installed later, but never Secrets, and RBAC can neither
   subtract nor use a wildcard that excludes Secrets. A static list would go stale with every new CRD.
   So the controller rewrites the rules from API discovery, and RBAC lets it write rules it does not
-  itself hold only with `escalate` on that one role. The admission policy does not look at the role's
-  rules, so a compromised controller could widen them; it could already do the same to the
-  cluster-wide reader. Resources that hold credentials under a name other than `secrets` are readable
+  itself hold only with `escalate` on that one role. An admission policy limits what it may write
+  there ([the limits](#what-the-controller-may-write-into-the-read-roles)). Resources that hold credentials under a name other than `secrets` are readable
   by a tenant check in its own namespace.
 
 ```sh

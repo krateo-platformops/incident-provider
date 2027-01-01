@@ -1,0 +1,61 @@
+{{- include "incident-provider.requireAdmissionPolicy" . }}
+{{- $roles := list (include "incident-provider.checkReaderRole" .) (include "incident-provider.tenantReaderRole" .) }}
+{{- $meta := list }}
+{{- range list "labels" "annotations" "ownerReferences" "finalizers" }}
+{{- $meta = append $meta (printf "has(object.metadata.%s) == has(oldObject.metadata.%s) && (!has(object.metadata.%s) || object.metadata.%s == oldObject.metadata.%s)" . . . . .) }}
+{{- end }}
+# What the controller may write into the two read roles of the checks: get, list and watch on groups
+# and resources given by name, and in the tenant role a pod's log. That is what it writes from
+# discovery (internal/controllers/checkreader). For the controller's own identity only
+# (matchConditions); anybody else's writes are not looked at. Everything but the rules stays as it
+# is: a label could make the role part of an aggregated one, whatever label that one selects.
+# A refused write leaves the role as it is; the controller logs it and records an Event on the role.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "incident-provider.readRolesPolicyName" . }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["clusterroles"]
+        scope: "*"
+  matchConditions:
+    - name: written-by-the-incident-controller
+      expression: {{ printf "request.userInfo.username == %s" (printf "system:serviceaccount:%s:%s" .Release.Namespace (include "incident-provider.serviceAccountName" .) | quote) | quote }}
+  variables:
+    - name: rules
+      expression: "has(object.rules) ? object.rules : []"
+  validations:
+    - expression: {{ printf "request.operation == 'UPDATE' && object.metadata.name in %s" ($roles | toJson) | quote }}
+      message: the incident controller updates only the two read roles of the checks
+    - expression: "!has(object.aggregationRule)"
+      message: this read role of the checks has an aggregationRule, so the controller does not write it; take the aggregationRule out
+    - expression: "variables.rules.all(r, !has(r.nonResourceURLs) && !has(r.resourceNames))"
+      message: a read role of the checks has no nonResourceURLs and no resourceNames
+    - expression: "variables.rules.all(r, has(r.verbs) && r.verbs.all(v, v in ['get', 'list', 'watch']))"
+      message: a read role of the checks grants only get, list and watch
+    - expression: "variables.rules.all(r, has(r.apiGroups) && r.apiGroups.all(g, !g.contains('*')))"
+      message: a read role of the checks names every API group
+    - expression: "variables.rules.all(r, has(r.resources) && r.resources.all(x, x != 'secrets' && !x.contains('*') && (!x.contains('/') || x == 'pods/log')))"
+      message: a read role of the checks names every resource, and no Secrets and no subresource but pods/log
+    - expression: {{ printf "variables.rules.all(r, !has(r.resources) || !('pods/log' in r.resources) || (object.metadata.name == '%s' && r.apiGroups == [''] && r.resources == ['pods/log'] && r.verbs == ['get']))" (include "incident-provider.tenantReaderRole" .) | quote }}
+      message: pods/log is granted only in the tenant read role, in a rule of its own with get
+    - expression: {{ printf "request.operation != 'UPDATE' || (%s)" (join " && " $meta) | quote }}
+      message: the incident controller leaves the labels, annotations, owner references and finalizers of a read role as they are
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "incident-provider.readRolesPolicyName" . }}
+  labels:
+    {{- include "incident-provider.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "incident-provider.readRolesPolicyName" . }}
+  validationActions: [Deny]

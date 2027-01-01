@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -16,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/krateo-platformops/plumbing/kubeutil/event"
 	"github.com/krateo-platformops/provider-runtime/pkg/logging"
 )
 
@@ -88,7 +90,7 @@ func newRefresher(t *testing.T, d disco, current []rbacv1.PolicyRule) (*refreshe
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "check-reader"}, Rules: current}).Build()
 	log := logging.NewSlogLogger(*slog.New(slog.DiscardHandler))
-	return &refresher{o: Options{Role: "check-reader", Log: log}, disco: d, reader: c, writer: c}, c
+	return &refresher{o: Options{Role: "check-reader", Log: log}, disco: d, reader: c, writer: c, rec: event.NewNopRecorder()}, c
 }
 
 func rules(t *testing.T, c client.Client) []rbacv1.PolicyRule {
@@ -136,6 +138,73 @@ func TestAGroupDiscoveryFailedForKeepsItsRules(t *testing.T) {
 	want := append(Rules(cluster), rule("metrics.k8s.io", "nodes", "pods"))
 	if diff := cmp.Diff(want, rules(t, c)); diff != "" {
 		t.Errorf("rules (-want +got):\n%s", diff)
+	}
+}
+
+func TestKeptRulesCarryNoWildcardAndNoSubresource(t *testing.T) {
+	failed := &discovery.ErrGroupDiscoveryFailed{Groups: map[schema.GroupVersion]error{
+		{Group: "metrics.k8s.io", Version: "v1beta1"}: errors.New("503"),
+	}}
+	current := []rbacv1.PolicyRule{rule("metrics.k8s.io", "*", "nodes", "nodes/other", "secrets")}
+	r, c := newRefresher(t, disco{lists: cluster, err: failed}, current)
+	if err := r.sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := append(Rules(cluster), rule("metrics.k8s.io", "nodes"))
+	if diff := cmp.Diff(want, rules(t, c)); diff != "" {
+		t.Errorf("rules (-want +got):\n%s", diff)
+	}
+}
+
+// answering is a writer whose updates all end with err.
+type answering struct {
+	client.Writer
+	err error
+}
+
+func (w answering) Update(context.Context, client.Object, ...client.UpdateOption) error { return w.err }
+
+type recorded struct{ objects, messages []string }
+
+func (r *recorded) Event(o runtime.Object, e event.Event) {
+	r.objects = append(r.objects, o.(*rbacv1.ClusterRole).Name+" "+string(e.Reason))
+	r.messages = append(r.messages, e.Message)
+}
+
+func TestARefusedWriteIsReported(t *testing.T) {
+	gk := schema.GroupKind{Group: rbacv1.GroupName, Kind: "ClusterRole"}
+	gr := schema.GroupResource{Group: rbacv1.GroupName, Resource: "clusterroles"}
+	invalid := apierrors.NewInvalid(gk, "check-reader", nil)
+	invalid.ErrStatus.Message += " denied by the policy read-roles"
+	cases := []struct {
+		name   string
+		err    error
+		events int
+	}{
+		{"refused by an admission policy", invalid, 1},
+		{"refused for a missing right", apierrors.NewForbidden(gr, "check-reader", errors.New("read-roles")), 1},
+		{"control: a conflict is not a refusal", apierrors.NewConflict(gr, "check-reader", errors.New("read-roles")), 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			current := []rbacv1.PolicyRule{rule("apps", "deployments")}
+			r, c := newRefresher(t, disco{lists: cluster}, current)
+			rec := &recorded{}
+			r.writer, r.rec = answering{err: tc.err}, rec
+			err := r.sync(context.Background())
+			if err == nil || !strings.Contains(err.Error(), "read-roles") {
+				t.Fatalf("sync must return the API server's own words, got %v", err)
+			}
+			if len(rec.objects) != tc.events {
+				t.Fatalf("want %d events, got %v", tc.events, rec.objects)
+			}
+			if tc.events == 1 && (rec.objects[0] != "check-reader ReadRoleRefused" || !strings.Contains(rec.messages[0], "read-roles")) {
+				t.Errorf("the event must name the role and the reason: %v %v", rec.objects, rec.messages)
+			}
+			if diff := cmp.Diff(current, rules(t, c)); diff != "" {
+				t.Errorf("rules changed (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
@@ -194,7 +263,7 @@ func TestSyncWritesTheTenantRole(t *testing.T) {
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "check-reader"}},
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "check-reader-ns"}}).Build()
 	log := logging.NewSlogLogger(*slog.New(slog.DiscardHandler))
-	r := &refresher{o: Options{Role: "check-reader", TenantRole: "check-reader-ns", Log: log}, disco: disco{lists: scoped}, reader: c, writer: c}
+	r := &refresher{o: Options{Role: "check-reader", TenantRole: "check-reader-ns", Log: log}, disco: disco{lists: scoped}, reader: c, writer: c, rec: event.NewNopRecorder()}
 	if err := r.sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}

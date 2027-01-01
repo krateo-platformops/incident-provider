@@ -163,6 +163,10 @@ that the live object, which the API server defaults, can be fingerprinted field 
 {{- include "incident-provider.tenantBindingSpec" . | sha256sum -}}
 {{- end }}
 
+{{- define "incident-provider.readRolesPolicyName" -}}
+{{- printf "%s-read-roles" (include "incident-provider.name" .) -}}
+{{- end }}
+
 {{/*
 The policy on the closed-reason annotation. The controller records resolution.by analysis-failed or
 alert-recovered when spec.closed comes with observability.krateo.io/closed-reason, and an annotation

@@ -1,0 +1,101 @@
+suite: what the controller may write into the checks' read roles
+templates:
+  - templates/readroles.yaml
+  - templates/rbac.yaml
+  - templates/checks.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+set:
+  checks.networkPolicy.enabled: false
+tests:
+  - it: renders the policy and its binding, by default
+    template: templates/readroles.yaml
+    asserts:
+      - hasDocuments: {count: 2}
+      - equal: {path: metadata.name, value: incident-provider-read-roles}
+  - it: refuses to render on a cluster below 1.30
+    template: templates/readroles.yaml
+    capabilities: {majorVersion: 1, minorVersion: 29}
+    asserts:
+      - failedTemplate: {errorPattern: "needs ValidatingAdmissionPolicy"}
+  - it: refuses a write it cannot judge, and denies
+    template: templates/readroles.yaml
+    asserts:
+      - equal: {path: spec.failurePolicy, value: Fail}
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+      - equal: {path: spec, value: {policyName: incident-provider-read-roles, validationActions: [Deny]}}
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicyBinding}
+  - it: looks at ClusterRole writes of the controller's account only
+    template: templates/readroles.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    asserts:
+      - equal:
+          path: spec.matchConstraints
+          value:
+            matchPolicy: Equivalent
+            resourceRules:
+              - {apiGroups: [rbac.authorization.k8s.io], apiVersions: ["*"], operations: [CREATE, UPDATE], resources: [clusterroles], scope: "*"}
+      - equal:
+          path: spec.matchConditions
+          value:
+            - {name: written-by-the-incident-controller, expression: 'request.userInfo.username == "system:serviceaccount:krateo-system:incident-provider"'}
+  - it: follows the service account's name and the release namespace
+    template: templates/readroles.yaml
+    release: {namespace: ops}
+    set: {serviceAccount.name: incidents}
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    asserts:
+      - equal: {path: 'spec.matchConditions[0].expression', value: 'request.userInfo.username == "system:serviceaccount:ops:incidents"'}
+  - it: names the two read roles, the ones the controller may update
+    asserts:
+      - equal: {path: 'spec.validations[0].expression', value: "request.operation == 'UPDATE' && object.metadata.name in [\"incident-provider-check-reader\",\"incident-provider-check-reader-ns\"]"}
+        template: templates/readroles.yaml
+        documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+      - contains:
+          path: rules
+          content:
+            apiGroups: [rbac.authorization.k8s.io]
+            resources: [clusterroles]
+            resourceNames: [incident-provider-check-reader, incident-provider-check-reader-ns]
+            verbs: [get, update, escalate]
+        template: templates/rbac.yaml
+        documentSelector: {path: kind, value: ClusterRole}
+  - it: has one rule for each thing it looks at
+    template: templates/readroles.yaml
+    documentSelector: {path: kind, value: ValidatingAdmissionPolicy}
+    asserts:
+      - lengthEqual: {path: spec.validations, count: 8}
+      - equal: {path: 'spec.validations[1].expression', value: '!has(object.aggregationRule)'}
+      - equal: {path: 'spec.validations[2].expression', value: 'variables.rules.all(r, !has(r.nonResourceURLs) && !has(r.resourceNames))'}
+      - equal: {path: 'spec.validations[3].expression', value: "variables.rules.all(r, has(r.verbs) && r.verbs.all(v, v in ['get', 'list', 'watch']))"}
+      - equal: {path: 'spec.validations[4].expression', value: "variables.rules.all(r, has(r.apiGroups) && r.apiGroups.all(g, !g.contains('*')))"}
+      - equal: {path: 'spec.validations[5].expression', value: "variables.rules.all(r, has(r.resources) && r.resources.all(x, x != 'secrets' && !x.contains('*') && (!x.contains('/') || x == 'pods/log')))"}
+      - matchRegex: {path: 'spec.validations[6].expression', pattern: "object.metadata.name == 'incident-provider-check-reader-ns' && r.apiGroups == \\[''\\] && r.resources == \\['pods/log'\\] && r.verbs == \\['get'\\]"}
+      - matchRegex: {path: 'spec.validations[7].expression', pattern: 'object.metadata.labels == oldObject.metadata.labels'}
+      - matchRegex: {path: 'spec.validations[7].expression', pattern: 'object.metadata.annotations == oldObject.metadata.annotations'}
+      - matchRegex: {path: 'spec.validations[7].expression', pattern: 'object.metadata.ownerReferences == oldObject.metadata.ownerReferences'}
+      - matchRegex: {path: 'spec.validations[7].expression', pattern: 'object.metadata.finalizers == oldObject.metadata.finalizers'}
+  - it: gives the controller only get on admission policies, by name
+    template: templates/rbac.yaml
+    documentSelector: {path: kind, value: ClusterRole}
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [admissionregistration.k8s.io]
+            resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+            resourceNames: [incident-provider-tenant-bindings, incident-provider-closed-reason]
+            verbs: [get]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [admissionregistration.k8s.io]
+            resources: [validatingadmissionpolicies, validatingadmissionpolicybindings]
+          count: 1
+          any: true
+  - it: creates both read roles without an aggregationRule
+    template: templates/checks.yaml
+    documentSelector: {path: kind, value: ClusterRole, matchMany: true}
+    asserts:
+      - notExists: {path: aggregationRule}
