@@ -13,6 +13,7 @@ import (
 	"github.com/krateo-platformops/plumbing/endpoints"
 	"math/big"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,7 @@ func (env *applyEnv) external(now time.Time) *applyExternal {
 		log:    logging.NewNopLogger(),
 		rec:    &env.events,
 		now:    func() time.Time { return now },
+		sleep:  func(context.Context, time.Duration) error { return nil },
 	}
 }
 
@@ -871,5 +873,123 @@ func TestKubeconfigOfFindsTheSessionSecret(t *testing.T) {
 				t.Errorf("the kubeconfig carries the certificate of the wrong Secret")
 			}
 		})
+	}
+}
+
+// secretReader answers each Get of a Secret with what answer says for its name; nil lets the
+// client below answer.
+type secretReader struct {
+	client.Reader
+	answer func(name string) error
+	asked  []string
+}
+
+func (r *secretReader) Get(ctx context.Context, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+	if _, ok := o.(*corev1.Secret); ok {
+		r.asked = append(r.asked, key.Name)
+		if err := r.answer(key.Name); err != nil {
+			return err
+		}
+	}
+	return r.Reader.Get(ctx, key, o, opts...)
+}
+
+// Where the right to read is given per Secret name, a name without one is answered 403, not 404.
+func TestKubeconfigOfWithRightsPerSecretName(t *testing.T) {
+	now := policyAt.Add(time.Hour)
+	const exactName, legacyName = "john.doe-clientconfig", "johndoe-clientconfig"
+	const tryAgain = "is not ready yet: try again in a few minutes; if it stays so, log in again"
+	const logIn = "has no Krateo login credentials: log in again"
+	exact := sessionSecret(t, exactName, "john.doe", nil)
+	legacy := sessionSecret(t, legacyName, "john.doe", nil)
+	legacyOther := sessionSecret(t, legacyName, "johndoe", nil)
+	forbidden := func(name string) error {
+		return apierrors.NewForbidden(corev1.Resource("secrets"), name, errors.New("no right for this name"))
+	}
+	only := func(allowed ...string) func(int, string) error {
+		return func(_ int, name string) error {
+			if slices.Contains(allowed, name) {
+				return nil
+			}
+			return forbidden(name)
+		}
+	}
+	rounds := int(credentialsRetryFor/credentialsRetryEvery) + 1
+
+	cases := []struct {
+		name   string
+		objs   []client.Object
+		answer func(round int, name string) error
+		want   *corev1.Secret
+		why    string // part of the refusal
+		err    bool
+		asked  int
+	}{
+		{name: "a 403 on the first name: the second one is used", objs: []client.Object{legacy}, answer: only(legacyName), want: legacy, asked: 2},
+		{name: "the first name is allowed: nothing else is asked", objs: []client.Object{exact}, answer: only(exactName), want: exact, asked: 1},
+		{name: "403 on every name: asked again, then try again later", objs: []client.Object{exact}, answer: only(), why: tryAgain, asked: 2 * rounds},
+		{name: "404 then 403: try again later", answer: only(exactName), why: tryAgain, asked: 2 * rounds},
+		{name: "a 403, and a Secret that is somebody else's: try again later", objs: []client.Object{legacyOther}, answer: only(legacyName), why: tryAgain, asked: 2 * rounds},
+		{name: "the right arrives in the third round", objs: []client.Object{exact}, answer: func(round int, name string) error {
+			if round >= 3 && name == exactName {
+				return nil
+			}
+			return forbidden(name)
+		}, want: exact, asked: 5},
+		{name: "control: 404 on every name: log in again, at once", answer: only(exactName, legacyName), why: logIn, asked: 2},
+		{name: "control: another error is an error, at once", objs: []client.Object{legacy}, answer: func(int, string) error { return errors.New("apiserver unavailable") }, err: true, asked: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newApplyEnv(t, tc.objs...)
+			e := env.external(now)
+			r := &secretReader{Reader: env.kube}
+			r.answer = func(name string) error { return tc.answer((len(r.asked)+1)/2, name) }
+			e.reader = r
+			var slept time.Duration
+			e.sleep = func(_ context.Context, d time.Duration) error { slept += d; return nil }
+
+			b, why, err := e.kubeconfigOf(context.Background(), "john.doe", now)
+			if (err != nil) != tc.err {
+				t.Fatalf("error: %v, want one: %v", err, tc.err)
+			}
+			if len(r.asked) != tc.asked {
+				t.Errorf("asked %d times, want %d: %v", len(r.asked), tc.asked, r.asked)
+			}
+			if slept > credentialsRetryFor {
+				t.Errorf("waited %s, more than %s", slept, credentialsRetryFor)
+			}
+			if tc.want == nil {
+				if b != nil || !strings.Contains(why, tc.why) {
+					t.Errorf("want no kubeconfig and %q, got %v and %q", tc.why, b != nil, why)
+				}
+				return
+			}
+			if why != "" {
+				t.Fatalf("want a kubeconfig, got refusal %q", why)
+			}
+			kc, err := clientcmd.Load(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := kc.AuthInfos["requester"].ClientCertificateData; string(got) != string(pemOf(tc.want.Data[keyClientCert])) {
+				t.Error("the kubeconfig carries the certificate of the wrong Secret")
+			}
+		})
+	}
+}
+
+func TestTheWaitForCredentialsEndsWithTheContext(t *testing.T) {
+	now := policyAt.Add(time.Hour)
+	env := newApplyEnv(t)
+	e := env.external(now)
+	e.reader = &secretReader{Reader: env.kube, answer: func(name string) error {
+		return apierrors.NewForbidden(corev1.Resource("secrets"), name, errors.New("no right for this name"))
+	}}
+	e.sleep = sleep
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, why, err := e.kubeconfigOf(ctx, "john.doe", now); !errors.Is(err, context.Canceled) || why != "" {
+		t.Errorf("want the context's error and no verdict on the request, got %q and %v", why, err)
 	}
 }

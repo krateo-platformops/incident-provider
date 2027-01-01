@@ -163,9 +163,12 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "incident-provider.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- /* Compared with false: an upgrade with --reuse-values from a version without the value keeps the Role. */}}
+{{- if ne (toString .Values.apply.credentialsRole) "false" }}
 ---
 # The <username>-clientconfig Secrets authn writes at login: the client certificate an apply script
-# runs with. This reads every user's credentials, as snowplow does.
+# runs with. This reads every user's credentials, as snowplow does. Not rendered with
+# apply.credentialsRole false: the right is then given elsewhere, Secret by Secret.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -193,6 +196,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "incident-provider.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- if .Values.controller.leaderElection }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1

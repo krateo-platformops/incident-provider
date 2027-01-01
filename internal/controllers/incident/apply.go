@@ -57,6 +57,13 @@ const (
 	keyClientKey      = "client-key-data"
 )
 
+// How often and for how long a user's credentials are asked for again when the API server did not
+// allow every read: a right given per Secret name follows the Secret by a moment.
+const (
+	credentialsRetryEvery = time.Second
+	credentialsRetryFor   = 5 * time.Second
+)
+
 // The admission policy and binding that write spec.requestedBy.
 var (
 	requesterPolicyGVK        = schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "MutatingAdmissionPolicy"}
@@ -259,6 +266,7 @@ func (c *applyConnector) Connect(_ context.Context, mg resource.Managed) (reconc
 		log:    c.log.WithValues("incidentapply", ia.Namespace+"/"+ia.Name),
 		rec:    c.rec,
 		now:    time.Now,
+		sleep:  sleep,
 	}, nil
 }
 
@@ -300,6 +308,7 @@ type applyExternal struct {
 	log    logging.Logger
 	rec    event.Recorder
 	now    func() time.Time
+	sleep  func(context.Context, time.Duration) error
 	plan   applyPlan
 }
 
@@ -781,25 +790,19 @@ func (e *applyExternal) mayPatch(ctx context.Context, u v1alpha1.Requester, inc 
 // kubeconfigOf builds a kubeconfig from the client certificate authn issued the user at login.
 // The certificate must outlast the run.
 func (e *applyExternal) kubeconfigOf(ctx context.Context, username string, now time.Time) (kubeconfig []byte, why string, err error) {
-	// authn writes the session Secret under the exact name for usernames that are DNS-1123
-	// subdomains, under the legacy name otherwise. Try them in the order authn's readers do, and
-	// use a Secret only if it is this user's: a legacy name can be shared by two usernames.
-	var sec *corev1.Secret
-	for _, name := range endpoints.SessionSecretNames(username) {
-		var got corev1.Secret
-		err = e.reader.Get(ctx, types.NamespacedName{Namespace: e.cfg.CredentialsNamespace, Name: name}, &got)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
+	sec, forbidden, err := e.sessionSecret(ctx, username)
+	for waited := time.Duration(0); err == nil && sec == nil && forbidden && waited < credentialsRetryFor; waited += credentialsRetryEvery {
+		if err := e.sleep(ctx, credentialsRetryEvery); err != nil {
 			return nil, "", fmt.Errorf("cannot get the credentials of %s: %w", username, err)
 		}
-		if endpoints.OwnsSecret(&got, username) {
-			sec = &got
-			break
-		}
+		sec, forbidden, err = e.sessionSecret(ctx, username)
 	}
-	if sec == nil {
+	switch {
+	case err != nil:
+		return nil, "", fmt.Errorf("cannot get the credentials of %s: %w", username, err)
+	case sec == nil && forbidden:
+		return nil, fmt.Sprintf("the access of %s is not ready yet: try again in a few minutes; if it stays so, log in again", username), nil
+	case sec == nil:
 		return nil, fmt.Sprintf("%s has no Krateo login credentials: log in again", username), nil
 	}
 
@@ -829,6 +832,41 @@ func (e *applyExternal) kubeconfigOf(ctx context.Context, username string, now t
 		return nil, "", fmt.Errorf("cannot write the kubeconfig of %s: %w", username, err)
 	}
 	return b, "", nil
+}
+
+// sessionSecret is the Secret authn wrote at username's login, or nil. authn writes it under the
+// exact name for usernames that are DNS-1123 subdomains, under the legacy name otherwise. The names
+// are tried in the order authn's readers do, and a Secret is used only if it is this user's: a
+// legacy name can be shared by two usernames. Where the right to read is given per Secret name, the
+// API server answers 403 for a name without one, whether or not the Secret exists: forbidden says
+// that at least one name was answered so and none gave the Secret.
+func (e *applyExternal) sessionSecret(ctx context.Context, username string) (sec *corev1.Secret, forbidden bool, err error) {
+	for _, name := range endpoints.SessionSecretNames(username) {
+		var got corev1.Secret
+		err := e.reader.Get(ctx, types.NamespacedName{Namespace: e.cfg.CredentialsNamespace, Name: name}, &got)
+		switch {
+		case apierrors.IsNotFound(err):
+		case apierrors.IsForbidden(err):
+			forbidden = true
+		case err != nil:
+			return nil, false, err
+		case endpoints.OwnsSecret(&got, username):
+			return &got, false, nil
+		}
+	}
+	return nil, forbidden, nil
+}
+
+// sleep waits for d, or until ctx is done.
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // pemOf returns PEM data that authn stores either as is or base64-encoded once more.

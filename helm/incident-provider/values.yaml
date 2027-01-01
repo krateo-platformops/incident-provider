@@ -65,6 +65,10 @@ apply:
   # Namespace of the <username>-clientconfig Secrets authn writes at login. Empty means the release
   # namespace. The controller reads Secrets there.
   credentialsNamespace: ""
+  # Whether the chart gives the controller the right to read (get) the Secrets of that namespace, with a Role and a
+  # RoleBinding. false: neither is there, and something else gives its service account get on each user's Secret, by name,
+  # for example authn with credentialReaders. Without any right every Run apply is rejected with "try again in a few minutes".
+  credentialsRole: true
   # Where the output of a tenant IncidentApply's run is kept, one ConfigMap per run, deleted with the
   # object (and swept if the object is gone). A namespace of its own, which tenants cannot read; the
   # controller's rights over ConfigMaps are limited to it. A tenant sees the exit code and the

@@ -81,6 +81,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `apply.timeoutSeconds` | `120` | the apply deadline |
 | `apply.ttl` | `720h` | how long a finished IncidentApply is kept |
 | `apply.credentialsNamespace` | `""` (the release namespace) | where authn writes `<username>-clientconfig` |
+| `apply.credentialsRole` | `true` | the Role and RoleBinding with which the controller reads the Secrets of that namespace; `false` renders neither, see [below](#the-right-to-read-login-credentials) |
 | `checks.namespace` | `krateo-incident-checks` | where check and apply pods run |
 | `checks.createNamespace`, `checks.namespacePodSecurity` | `true`, `restricted` | create it, with `pod-security.kubernetes.io/enforce: restricted` (and `enforce-version: latest`); empty `checks.namespacePodSecurity` writes no pod-security label, for a platform that labels every namespace itself (a vCluster with `policies.podSecurityStandard` does, and two writers of one label are redeployed over and over) |
 | `checks.timeoutSeconds` | `60` | the check deadline |
@@ -235,7 +236,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | checks namespace | `pods`, `configmaps` | get, list, watch, create, delete |
 | checks namespace | `pods/log` | get |
 | checks namespace | `secrets` | create |
-| credentials namespace | `secrets` | get |
+| credentials namespace | `secrets` | get (not with `apply.credentialsRole: false`) |
 | its namespace | `leases` | get, create, update (leader election) |
 
 The controller can create pods only in the checks namespace, where the only
@@ -243,6 +244,23 @@ service account with any rights is the read-only check one. It reads Secrets
 only in the credentials namespace: every user's login credentials, as snowplow
 does, which lets it act as any user who has logged in. It uses them only to run
 an apply script someone asked for as that same user, and never as itself.
+
+### The right to read login credentials
+
+With `apply.credentialsRole: false` the chart renders no Role and no RoleBinding for
+the Secrets of the credentials namespace. Something else then gives the
+controller's service account `get` on each user's `<username>-clientconfig`, by
+name, for example authn with its value `credentialReaders`. Set it up before you
+switch the Role off.
+
+The controller tries each name the Secret can have. The API server answers 403 for
+a name without a right, whether or not the Secret exists, so a 403 means "try the
+next name". If no name gave the user's Secret and at least one was answered 403,
+the controller asks again for five seconds, because a right given by name follows
+the Secret by a moment; then the run is rejected with "the access of <username>
+is not ready yet: try again in a few minutes; if it stays so, log in again". A
+user who never logged in gets the same answer there. If every name is answered
+404, the answer is "log in again", at once.
 
 ### What the controller may write into the read roles
 
