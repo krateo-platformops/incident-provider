@@ -147,7 +147,7 @@ It is missing when the exit code is the script's own. A program reads the code; 
 | `cluster-not-asked` | the script asked the cluster nothing |
 | `pod-logs-not-allowed` | the script may not read pods' logs in that namespace |
 
-A code keeps its meaning. New ones can be added, so a reader leaves out a code it does not know.
+A code keeps its meaning. New ones can be added, so a reader leaves out a code it does not know. alert-provider passes these five on from 0.2.124.
 
 ## The ApplyActionStale condition
 
