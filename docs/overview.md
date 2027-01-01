@@ -315,8 +315,8 @@ default), holding only the check pods and their read-only service account:
   bash, kubectl and jq;
 - the service account `incident-check`, with a role of its own,
   `incident-provider-check-reader`: every resource but Secrets and
-  subresources, and a pod's log, its rules kept current from discovery by the
-  controller; no writes;
+  subresources, its rules kept current from discovery by the controller; pods'
+  logs only in the namespaces of `checks.podLogNamespaces`; no writes;
 - no DNS, and a NetworkPolicy allowing egress to the apiserver only, and no
   ingress (effective only where the cluster enforces NetworkPolicy; see
   [configuration](./configuration.md));

@@ -39,11 +39,13 @@ err="$(mktemp /tmp/kerr.XXXXXX 2>/dev/null)" || { printf '%s\n' "could not keep 
 rc=$?
 [ -s "$err" ] && cat "$err" >&2
 if [ "$rc" -ne 0 ] && [ "$local_only" = 0 ]; then
-  answer=0; reason=""; clean=1; seen=0
+  answer=0; reason=""; clean=1; seen=0; nolog=""
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       "") ;;
       "Warning:"*) ;;
+      # a refused log read is named as such, wherever it stands in the text ("Found 2 pods, using pod/x" comes before it)
+      *"(Forbidden)"*'resource "pods/log"'*) clean=0; nolog="no right to read pods' logs${line##*'resource "pods/log"'}" ;;
       *"the server could not find the requested resource"*) clean=0; reason="${reason:-$line}" ;;
       "Error from server (NotFound)"*) seen=1 ;;
       "error: timed out waiting for"*) seen=1 ;;
@@ -59,6 +61,7 @@ if [ "$rc" -ne 0 ] && [ "$local_only" = 0 ]; then
     fi
   fi
   if [ "$answer" = 0 ]; then
+    [ -z "$nolog" ] || reason="$nolog"
     [ -n "$reason" ] || reason="kubectl $sub ended with exit $rc and no error text"
     [ "$rc" -ne 1 ] && reason="exit $rc: $reason"
     printf '%s\n' "${reason:0:160}" >>"$flag"

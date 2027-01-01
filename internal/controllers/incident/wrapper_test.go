@@ -43,6 +43,8 @@ case "$mode" in
   toomany) echo "Error from server (TooManyRequests): the server has received too many requests and has asked us to try again later" >&2; exit 1 ;;
   timeout) echo "Error from server (Timeout): the server was unable to return a response in the time allotted" >&2; exit 1 ;;
   killed) exit 137 ;;
+  nologs) echo 'Error from server (Forbidden): pods "x" is forbidden: User "system:serviceaccount:x:y" cannot get resource "pods/log" in API group "" in the namespace "n"' >&2; exit 1 ;;
+  nologs2) printf 'Found 2 pods, using pod/x\nError from server (Forbidden): pods "x" is forbidden: User "system:serviceaccount:x:y" cannot get resource "pods/log" in API group "" in the namespace "n"\n' >&2; exit 1 ;;
   notfound2) echo 'Error from server (NotFound): pods "x" not found' >&2; exit 2 ;;
   rawunserved) echo "Error from server (NotFound): the server could not find the requested resource" >&2; exit 1 ;;
   mixed) printf 'Error from server (NotFound): pods "x" not found\nError from server (Forbidden): pods "y" is forbidden\n' >&2; exit 1 ;;
@@ -103,7 +105,7 @@ func TestUnreachableServerReadsAsGoneWithoutTheWrapper(t *testing.T) {
 }
 
 func TestACheckThatCouldNotReachTheClusterIsUnknown(t *testing.T) {
-	for _, fake := range []string{"unreachable", "forbidden", "internal", "notserved", "login", "unknown", "unauthorized", "toomany", "timeout", "killed", "notfound2", "rawunserved", "mixed"} {
+	for _, fake := range []string{"unreachable", "forbidden", "internal", "notserved", "login", "unknown", "unauthorized", "toomany", "timeout", "killed", "notfound2", "rawunserved", "mixed", "nologs", "nologs2"} {
 		for name, script := range map[string]string{"negated": scriptNegated, "pipeline": scriptPipeline, "handled": scriptHandled} {
 			code, out := runWrapped(t, true, fake, script)
 			if code != 70 {

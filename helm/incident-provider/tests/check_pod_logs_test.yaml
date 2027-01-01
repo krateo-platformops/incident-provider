@@ -1,0 +1,49 @@
+suite: pods' logs are readable only in the namespaces of checks.podLogNamespaces
+templates:
+  - templates/checks.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+set:
+  checks.networkPolicy.enabled: false
+tests:
+  - it: the role that reads logs is bound in the release namespace by default, and nowhere else
+    documentSelector: {path: kind, value: RoleBinding, matchMany: true}
+    asserts:
+      - equal: {path: metadata.name, value: incident-provider-check-logs}
+      - equal: {path: metadata.namespace, value: krateo-system}
+      - equal: {path: roleRef, value: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: incident-provider-check-logs}}
+      - equal: {path: subjects, value: [{kind: ServiceAccount, name: incident-check, namespace: krateo-incident-checks}]}
+  - it: grants the log and nothing else, and no annotation when nothing is missing
+    documentSelector: {path: 'rules[0].resources[0]', value: pods/log}
+    asserts:
+      - equal: {path: kind, value: ClusterRole}
+      - equal: {path: rules, value: [{apiGroups: [""], resources: [pods/log], verbs: [get]}]}
+      - notExists: {path: metadata.annotations}
+  - it: is never bound in the whole cluster
+    documentSelector: {path: kind, value: ClusterRoleBinding, matchMany: true}
+    asserts:
+      - notEqual: {path: roleRef.name, value: incident-provider-check-logs}
+  - it: follows platformNamespaces when it is left out
+    set:
+      checks.platformNamespaces: [home]
+    documentSelector: {path: kind, value: RoleBinding, matchMany: true}
+    asserts:
+      - equal: {path: metadata.namespace, value: home}
+  - it: as written, once per name
+    set:
+      checks.podLogNamespaces: [logs-a, logs-a]
+    documentSelector: {path: kind, value: RoleBinding}
+    asserts:
+      - equal: {path: metadata.namespace, value: logs-a}
+  - it: an empty list binds it nowhere
+    set:
+      checks.podLogNamespaces: []
+    asserts:
+      - containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, any: true}
+        not: true
+  - it: refuses what is no namespace name
+    set:
+      checks.podLogNamespaces: ["*"]
+    asserts:
+      - failedTemplate: {errorPattern: podLogNamespaces}

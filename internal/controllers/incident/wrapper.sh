@@ -34,6 +34,11 @@ PATH="$dir:$PATH" bash "$script"
 rc=$?
 if [ -s "$flag" ]; then
   read -r first <"$flag"
+  case "$first" in *"no right to read pods' logs"*)
+    echo "this check may not read pods' logs in that namespace, so the result is unknown whatever the script returned (exit $rc): ${first:0:160}" >&2
+    note nologs
+    exit 70 ;;
+  esac
   echo "a kubectl call of this check got no answer from the cluster, so the result is unknown whatever the script returned (exit $rc): ${first:0:160}" >&2
   note noanswer
   exit 70

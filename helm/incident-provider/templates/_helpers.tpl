@@ -85,6 +85,31 @@ alert-provider's home namespace until alert-provider has the same list.
 {{- join "," $l }}
 {{- end }}
 
+{{/*
+Where the platform check service account may read pods' logs, as JSON {"bind": [...], "missing": [...]}.
+checks.podLogNamespaces as written, or the platform namespaces when it is left out. A RoleBinding needs its namespace:
+one that was named and does not exist refuses the render, before anything changes; one that only came from the default is
+left out and reported, because nobody asked for its logs. A render without a cluster (the namespace kube-system is not
+found) cannot tell, and binds all.
+*/}}
+{{- define "incident-provider.podLogNamespaces" -}}
+{{- $named := kindIs "slice" .Values.checks.podLogNamespaces }}
+{{- $want := ternary .Values.checks.podLogNamespaces (splitList "," (include "incident-provider.platformNamespaces" .)) $named | uniq }}
+{{- $cluster := lookup "v1" "Namespace" "" "kube-system" }}
+{{- $bind := list }}{{- $missing := list }}
+{{- range $want }}
+{{- $ns := dict }}{{- if $cluster }}{{- $ns = lookup "v1" "Namespace" "" . }}{{- end }}
+{{- if or (not $cluster) (eq . $.Release.Namespace) (and $ns (not $ns.metadata.deletionTimestamp)) }}
+{{- $bind = append $bind . }}
+{{- else if $named }}
+{{- fail (printf "checks.podLogNamespaces names %s, and there is no such namespace (or it is being deleted). Create it first, or take it out of the list." .) }}
+{{- else }}
+{{- $missing = append $missing . }}
+{{- end }}
+{{- end }}
+{{- dict "bind" $bind "missing" $missing | toJson -}}
+{{- end }}
+
 {{- define "incident-provider.checkReaderRole" -}}
 {{- printf "%s-check-reader" (include "incident-provider.name" .) }}
 {{- end }}

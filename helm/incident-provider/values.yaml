@@ -101,6 +101,13 @@ checks:
   # alert-provider runs. A namespace listed here that alert-provider does not treat as its home gets
   # the cluster-wide reader for its incidents; a tenant namespace listed here is a leak.
   platformNamespaces: []
+  # Namespaces in which a platform incident's checks may read pods' logs, by name:
+  #   podLogNamespaces: [krateo-system, cert-manager]
+  # Left out (the default, which is why no key stands here): the namespaces of platformNamespaces above. []: none.
+  # Every other read stays cluster-wide. A log can hold anything its program wrote (personal data, a password), so name only
+  # namespaces whose logs every platform check may read; there is no value for "all". A namespace named here that does not
+  # exist refuses the render; one that only comes from platformNamespaces is left out until it exists (see the release notes).
+  # Checks of tenant incidents are not affected: they read the logs of their own namespace.
   # A namespace holding only the check pods and their service accounts: the platform one below and
   # one per tenant namespace (incident-check-ns-<namespace>), so the controller's right to create
   # pods reaches no service account but those.
@@ -114,13 +121,14 @@ checks:
   timeoutSeconds: 60
   serviceAccount: incident-check
   # More cluster roles for the check service account, by name. None by default: incident-provider-check-reader
-  # already reads every resource but Secrets, and pods' logs. Whatever a role named here may read, every check of a
+  # already reads every resource but Secrets; pods' logs follow podLogNamespaces above, and a role named here that grants
+  # pods/log opens them in every namespace again. Whatever a role named here may read, every check of a
   # platform incident may read and print. Kubernetes' own roles (view, edit, admin, cluster-admin) are refused: they grow with
   # every role a cluster adds to them. Name a role of your own instead.
   clusterRoles: []
   # How often the controller rewrites the incident-provider-check-reader ClusterRole from
   # discovery: get, list and watch on every resource the API server serves except Secrets and
-  # subresources, and get on a pod's log, so a resource installed later becomes readable within this interval.
+  # subresources, so a resource installed later becomes readable within this interval.
   readerRefresh: 5m
   # The identity of tenant incidents' checks: one service account per tenant namespace in the checks
   # namespace, and one RoleBinding "incident-check" in the tenant namespace to the ClusterRole

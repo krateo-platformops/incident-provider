@@ -4,3 +4,10 @@ incident-provider runs Incident checks in namespace {{ .Values.checks.namespace 
 WARNING: the apiserver address could not be looked up, so the check NetworkPolicy allows no egress
 and checks cannot reach the apiserver. Set checks.networkPolicy.apiServer.
 {{- end }}
+{{- $logs := include "incident-provider.podLogNamespaces" . | fromJson }}
+Platform checks may read pods' logs in: {{ join ", " $logs.bind | default "no namespace" }}.
+{{- with $logs.missing }}
+
+NOTE: {{ join ", " . }} (from checks.platformNamespaces) does not exist, so no right to read logs was given there.
+It is given by the next upgrade after the namespace exists.
+{{- end }}

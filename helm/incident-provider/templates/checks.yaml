@@ -24,7 +24,7 @@ metadata:
     {{- include "incident-provider.labels" . | nindent 4 }}
 {{- range .Values.checks.clusterRoles }}
 {{- if has . (list "view" "edit" "admin" "cluster-admin") }}
-{{- fail (printf "checks.clusterRoles names %s. The check service account is not given one of Kubernetes' own roles: they grow with every role a cluster adds to them, so what a check may read would change without this chart. Take %s out of checks.clusterRoles: incident-provider-check-reader already reads every resource but Secrets, and pods' logs. If a check needs more, write a cluster role of your own with those rules and name that one." . .) }}
+{{- fail (printf "checks.clusterRoles names %s. The check service account is not given one of Kubernetes' own roles: they grow with every role a cluster adds to them, so what a check may read would change without this chart. Take %s out of checks.clusterRoles: incident-provider-check-reader already reads every resource but Secrets, and pods' logs in checks.podLogNamespaces. If a check needs more, write a cluster role of your own with those rules and name that one." . .) }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -43,7 +43,7 @@ subjects:
     namespace: {{ $.Values.checks.namespace }}
 {{- end }}
 ---
-# Read access to every resource the API server serves except Secrets and subresources, plus get on a pod's log. The
+# Read access to every resource the API server serves except Secrets and subresources (a pod's log is one). The
 # controller writes the rules from discovery and keeps them current: RBAC cannot subtract, and a
 # wildcard would include Secrets. The chart sets no rules, so reconciling the release keeps them.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -52,6 +52,43 @@ metadata:
   name: {{ $name }}-check-reader
   labels:
     {{- include "incident-provider.labels" $ | nindent 4 }}
+---
+# Pods' logs, for the checks of platform incidents, only in the namespaces of checks.podLogNamespaces: this role is bound by a
+# RoleBinding in each of them and never by a ClusterRoleBinding.
+{{- $logs := include "incident-provider.podLogNamespaces" . | fromJson }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-check-logs
+  labels:
+    {{- include "incident-provider.labels" $ | nindent 4 }}
+  {{- with $logs.missing }}
+  annotations:
+    # From checks.platformNamespaces, and not there at the last render: no right was given in them.
+    observability.krateo.io/pod-log-namespaces-missing: {{ join "," . | quote }}
+  {{- end }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+{{- range $logs.bind }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-check-logs
+  namespace: {{ . }}
+  labels:
+    {{- include "incident-provider.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-check-logs
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Values.checks.serviceAccount }}
+    namespace: {{ $.Values.checks.namespace }}
+{{- end }}
 ---
 # The tenant check role: the same reads for NAMESPACED resources only, no Secrets, no subresource but
 # a pod's log (get). The controller writes the rules from discovery, like the role above. It is bound

@@ -27,6 +27,8 @@ func TestWrapperReasons(t *testing.T) {
 	for _, tc := range []struct{ name, fake, script, version, want string }{
 		{"no answer", "forbidden", scriptNegated, "up", "noanswer"},
 		{"no call", "ok", scriptNoCluster, "up", "nocalls"},
+		{"a log it may not read", "nologs", scriptNegated, "up", "nologs"},
+		{"a log it may not read, one of two pods", "nologs2", scriptNegated, "up", "nologs"},
 		{"no server", "ok", scriptNegated, "down", "noserver"},
 		{"a verdict writes nothing", "ok", "#!/usr/bin/env bash\nkubectl get pods >/dev/null\nexit 1\n", "up", ""},
 	} {

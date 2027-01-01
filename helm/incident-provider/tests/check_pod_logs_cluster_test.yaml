@@ -1,0 +1,45 @@
+suite: pods' logs, rendered against a cluster that says which namespaces exist
+templates:
+  - templates/checks.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+set:
+  checks.networkPolicy.enabled: false
+kubernetesProvider:
+  scheme:
+    "v1/Namespace":
+      gvr: {version: v1, resource: namespaces}
+      namespaced: false
+  objects:
+    - {apiVersion: v1, kind: Namespace, metadata: {name: kube-system}}
+    - {apiVersion: v1, kind: Namespace, metadata: {name: logs-a}}
+    - {apiVersion: v1, kind: Namespace, metadata: {name: going, deletionTimestamp: "2026-01-01T00:00:00Z", finalizers: [x/y]}}
+tests:
+  - it: a missing namespace that only came from platformNamespaces is left out and named on the role
+    set:
+      checks.platformNamespaces: [logs-a, gone, going]
+    documentSelector: {path: 'rules[0].resources[0]', value: pods/log}
+    asserts:
+      - equal: {path: kind, value: ClusterRole}
+      - equal: {path: 'metadata.annotations["observability.krateo.io/pod-log-namespaces-missing"]', value: "gone,going"}
+  - it: and only the one that exists is bound
+    set:
+      checks.platformNamespaces: [logs-a, gone, going]
+    documentSelector: {path: kind, value: RoleBinding}
+    asserts:
+      - equal: {path: metadata.namespace, value: logs-a}
+  - it: the release namespace is bound though the cluster does not show it yet
+    documentSelector: {path: kind, value: RoleBinding}
+    asserts:
+      - equal: {path: metadata.namespace, value: krateo-system}
+  - it: a missing namespace that was named is refused
+    set:
+      checks.podLogNamespaces: [logs-a, gone]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks\.podLogNamespaces names gone, and there is no such namespace'}
+  - it: one that is being deleted is refused too
+    set:
+      checks.podLogNamespaces: [going]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks\.podLogNamespaces names going'}

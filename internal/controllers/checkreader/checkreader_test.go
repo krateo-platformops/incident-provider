@@ -105,13 +105,13 @@ func TestSyncWritesTheDiscoveredRules(t *testing.T) {
 	if err := r.sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if diff := cmp.Diff(append(Rules(cluster), PodLogRule()), rules(t, c)); diff != "" {
+	if diff := cmp.Diff(Rules(cluster), rules(t, c)); diff != "" {
 		t.Errorf("rules (-want +got):\n%s", diff)
 	}
 }
 
 func TestSyncLeavesUnchangedRulesAlone(t *testing.T) {
-	r, c := newRefresher(t, disco{lists: cluster}, append(Rules(cluster), PodLogRule()))
+	r, c := newRefresher(t, disco{lists: cluster}, Rules(cluster))
 	before := &rbacv1.ClusterRole{}
 	_ = c.Get(context.Background(), client.ObjectKey{Name: "check-reader"}, before)
 	if err := r.sync(context.Background()); err != nil {
@@ -133,7 +133,7 @@ func TestAGroupDiscoveryFailedForKeepsItsRules(t *testing.T) {
 	if err := r.sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	want := append(Rules(cluster), rule("metrics.k8s.io", "nodes", "pods"), PodLogRule())
+	want := append(Rules(cluster), rule("metrics.k8s.io", "nodes", "pods"))
 	if diff := cmp.Diff(want, rules(t, c)); diff != "" {
 		t.Errorf("rules (-want +got):\n%s", diff)
 	}
@@ -223,10 +223,10 @@ func TestSyncWritesTheTenantRole(t *testing.T) {
 	if role.ResourceVersion != before {
 		t.Error("an unchanged tenant role was written again")
 	}
-	// The platform role is still the cluster reader.
+	// The platform role is still the cluster reader, without a pod's log.
 	cr := &rbacv1.ClusterRole{}
 	_ = c.Get(context.Background(), client.ObjectKey{Name: "check-reader"}, cr)
-	if diff := cmp.Diff(append(Rules(scoped), PodLogRule()), cr.Rules); diff != "" {
+	if diff := cmp.Diff(Rules(scoped), cr.Rules); diff != "" {
 		t.Errorf("platform rules (-want +got):\n%s", diff)
 	}
 }

@@ -84,6 +84,11 @@
           "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },
           "description": "Namespaces whose incidents run under the platform check identity. Empty: the release namespace. Must hold nothing but alert-provider's home namespace until alert-provider has the same list."
         },
+        "podLogNamespaces": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },
+          "description": "Namespaces in which a platform incident's checks may read pods' logs. Left out: checks.platformNamespaces. An empty list: none. A namespace named here must exist."
+        },
         "tenant": {
           "type": "object",
           "additionalProperties": false,

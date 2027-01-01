@@ -26,11 +26,13 @@ var wrapperReasons = map[string]string{
 	"noserver": "the API server did not answer before the script ran",
 	"noanswer": "a kubectl call of the script got no answer from the cluster",
 	"nocalls":  "the script asked the cluster nothing",
+	"nologs":   "the script may not read pods' logs in that namespace",
 }
 
 // wrapperPattern matches the sentences of wrapperReasons, which go with exit code wrapperExit.
 const wrapperPattern = `the check could not be prepared in its pod|the API server did not answer before the script ran|` +
-	`a kubectl call of the script got no answer from the cluster|the script asked the cluster nothing`
+	`a kubectl call of the script got no answer from the cluster|the script asked the cluster nothing|` +
+	`the script may not read pods' logs in that namespace`
 
 // noExitPattern matches the controller's reasons for a run without an exit code (resultOf).
 const noExitPattern = `the check did not finish within [0-9hmsµn.]+ of its pod's creation|` +

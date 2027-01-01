@@ -86,6 +86,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.timeoutSeconds` | `60` | the check deadline |
 | `checks.serviceAccount` | `incident-check` | the check pods' identity |
 | `checks.clusterRoles` | `[]` | more cluster roles bound to it besides `incident-provider-check-reader`; `view`, `edit`, `admin` and `cluster-admin` are refused when the chart renders |
+| `checks.podLogNamespaces` | left out: the namespaces of `checks.platformNamespaces` | namespaces in which a platform incident's checks may read pods' logs; `[]`: none; see [below](#what-the-check-pods-can-do) |
 | `checks.readerRefresh` | `5m` | how often the controller rewrites `incident-provider-check-reader` from discovery |
 | `checks.image.*` | `ghcr.io/krateo-platformops/incident-provider-check`, appVersion | bash, kubectl and jq |
 | `checks.platformNamespaces` | the release namespace | namespaces whose incidents run under the platform identity; everything else is a tenant. Only alert-provider's home namespace until alert-provider has the same list |
@@ -105,7 +106,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 
 - **Read:** `get`, `list`, `watch` on every resource the API server serves,
   in every group, except Secrets (in any group) and subresources, through
-  `incident-provider-check-reader`, plus `get` on a pod's log. RBAC
+  `incident-provider-check-reader`. RBAC
   cannot subtract, and a wildcard would include Secrets, so the controller
   writes that role's rules from discovery, at start and every
   `checks.readerRefresh`: a resource installed later becomes readable within
@@ -113,6 +114,19 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   Subresources stay out because they read past the object: a node's, pod's or
   service's `proxy` reaches endpoints other than the apiserver. Nothing grants
   writes.
+- **Pods' logs: only in a list of namespaces.** `checks.podLogNamespaces`
+  names them; left out, they are those of `checks.platformNamespaces`. The role
+  `incident-provider-check-logs` (`get` on `pods/log`, nothing else) is bound by
+  a RoleBinding in each. A script that reads a log elsewhere ends as unknown,
+  never as a verdict, with the reason "the script may not read pods' logs in
+  that namespace": write such a check from the pod's status and its events. A
+  namespace you name must exist, or the install or upgrade is refused before
+  anything changes. One that only comes from `checks.platformNamespaces` and does
+  not exist is left out, named in the release notes and in the annotation
+  `observability.krateo.io/pod-log-namespaces-missing` of that role, and bound by
+  the next upgrade after it exists. A role in `checks.clusterRoles` that grants
+  `pods/log` opens the logs of every namespace again. Checks of tenant incidents
+  read the logs of their own namespace, as before.
 - **What a check may print:** names, counts, states and times. What it prints
   is stored nowhere: the Incident, its conditions and the request for a new
   analysis hold the exit code and a reason in the controller's own words. It is

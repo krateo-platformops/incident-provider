@@ -90,7 +90,7 @@ func (r *refresher) sync(ctx context.Context) error {
 	var errs []error
 	if r.o.Role != "" {
 		errs = append(errs, r.write(ctx, r.o.Role, func(cur []rbacv1.PolicyRule) []rbacv1.PolicyRule {
-			return append(withKept(Rules(lists), cur, failed), PodLogRule())
+			return withKept(Rules(lists), cur, failed)
 		}))
 	}
 	if r.o.TenantRole != "" {
@@ -142,7 +142,8 @@ func NamespacedRules(lists []*metav1.APIResourceList) []rbacv1.PolicyRule {
 	return rulesOf(lists, true)
 }
 
-// PodLogRule is the one subresource either role grants: reading a pod's log.
+// PodLogRule is the one subresource the tenant role grants: reading a pod's log. The platform role grants none: the chart gives
+// its service account the logs namespace by namespace (checks.podLogNamespaces).
 func PodLogRule() rbacv1.PolicyRule {
 	return rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get"}}
 }
