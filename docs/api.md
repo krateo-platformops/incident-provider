@@ -64,7 +64,7 @@ Lifecycle and checks:
 | `lastChecks.precondition`, `.apply`, `.verify` | `{exit, since}` | controller | the latest result of each script. Moving back to `Open` drops the precondition result, entering `Verifying` the verify result: each describes a state that has moved on |
 | `lastChecks.*.exit` | int 0-255 | controller | the exit code; absent for a timeout, for a pod that never ran, and for the `apply` result that records a consumed `spec.applied`. An `apply` result from an IncidentApply run carries the run's exit |
 | `lastChecks.*.since` | date-time, required | controller | when the script started giving this result. A precondition or verify run with the same result leaves it unchanged, and with the same verdict the whole status too; every apply run sets it |
-| `lastChecks.*.output` | string, at most 512 bytes | controller | for an unknown precondition or verify result only: what the run printed (the end of its log), or why it gave no exit code. Kept from the run that started giving the result |
+| `lastChecks.*.output` | string, at most 512 bytes | controller | for an unknown precondition or verify result only: never what the run printed, which is not stored; the field says so, after the controller's own reason where there is no exit code. Kept from the run that started giving the result |
 | `lastChecks.*.noVerdict` | `{runs, since, last}` | controller | for an unknown precondition or verify result only: the streak of consecutive runs without a verdict, whatever their exit codes; `runs` ≥ 1, `since` and `last` when its first and latest runs ended. Each unknown run extends it; a verdict ends it. See [the no-verdict bound](./overview.md#no-verdict) |
 | `verifyingSince` | date-time | controller | the start of the settle window: when the incident entered `Verifying`, or was applied again while `Verifying`. Set only while `Verifying` |
 | `resolution.by` | `verify` \| `user` \| `alert-gone` \| `analysis-failed` \| `alert-recovered`, required | controller | `verify` with `Resolved`; `user`, `alert-gone`, `analysis-failed` or `alert-recovered` with `Closed`. `alert-gone`: the Alert in `spec.alertRef` was deleted. `analysis-failed`: the writer closed the incident because its analysis failed: `spec.closed` carries the annotation `observability.krateo.io/closed-reason: analysis-failed`, and the field managers that own `spec.closed` all own that annotation too, and the annotation counts at all only while only `closedReason.writers` can write it (an admission policy, live and unedited; see [overview](./overview.md#closed-by-the-writer)). `alert-recovered`: the same, with the annotation value `alert-recovered`: the writer closed an incident without an analysis whose Alert had been OK for its grace. Any other `spec.closed`, any other annotation value, or an annotation the controller does not believe (no writers configured, no live policy) is `user` |
@@ -113,9 +113,9 @@ run with a verdict.
 
 | Status | Reason | Meaning |
 |---|---|---|
-| `True` | `PreconditionNoVerdict` | the precondition gave no verdict for `noVerdictRuns` runs in a row or for `noVerdictFor`, so it no longer runs. The message has the run count, the last exit code and the start of the last output |
+| `True` | `PreconditionNoVerdict` | the precondition gave no verdict for `noVerdictRuns` runs in a row or for `noVerdictFor`, so it no longer runs. The message has the run count, the last exit code or that there was none, and the controller's own reason, never what the run printed |
 | `True` | `VerifyNoVerdict` | the same for verify, while `Verifying` |
-| `False` | `ChecksResumed` | the script it named is no longer current: the state changed, a human applied again, or a reanalysis replaced the scripts |
+| `False` | `ChecksResumed` | the script it named is no longer current: the state changed, a human applied again, or a reanalysis replaced the scripts; or the script runs again, because its right to read pods' logs can have changed |
 
 It is absent until a script hits the bound.
 
@@ -128,6 +128,26 @@ It is absent until a script hits the bound.
 
 It is read only while `Open` or `Verifying`, and is absent while the Alert has
 always been found.
+
+### The feedback of a CheckNoVerdict request
+
+When a script's first run in an analysis ends with another exit code than `0` or `1`, the controller sets `spec.reanalysis` with
+`cause: CheckNoVerdict` and one line of feedback:
+
+`verify: exit 70 (reason: pod-logs-not-allowed): the first run gave no verdict (0 or 1), so the script can never give one; ...`
+
+It begins with the script (`precondition` or `verify`) and its exit code. The code in brackets says why the controller ended the run with `70`.
+It is missing when the exit code is the script's own. A program reads the code; the words after it are for people and can change.
+
+| Code | Meaning |
+|---|---|
+| `check-not-prepared` | the check could not be prepared in its pod, so the script did not run |
+| `api-server-no-answer` | the API server did not answer before the script ran, so the script did not run |
+| `call-not-answered` | a `kubectl` call of the script got no answer from the cluster (a connection error, a refusal, a kind that is not served) |
+| `cluster-not-asked` | the script asked the cluster nothing |
+| `pod-logs-not-allowed` | the script may not read pods' logs in that namespace |
+
+A code keeps its meaning. New ones can be added, so a reader leaves out a code it does not know. alert-provider passes these five on from 0.2.124.
 
 ## The ApplyActionStale condition
 

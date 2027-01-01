@@ -130,7 +130,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		closedReason: NewClosedReasonGuard(mgr.GetAPIReader(), o.ClosedReasonPolicy, o.ClosedReasonPolicyHash, o.ClosedReasonBindingHash),
 		closedSettle: settle,
 		runs:         runs, alertReads: newLastRuns(), discovery: disc, targetReads: newTargetReads(), crds: crds, reader: mgr.GetAPIReader(),
-		log: log, rec: rec}, cfg, runs, settle, log, rec, o.Controller.Timeout)
+		log: log, rec: rec, started: sync.OnceValue(time.Now)}, cfg, runs, settle, log, rec, o.Controller.Timeout)
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
@@ -244,6 +244,8 @@ type connector struct {
 	reader client.Reader
 	log    logging.Logger
 	rec    event.Recorder
+	// started is when this controller first looked at an incident: after it became the leader, not before.
+	started func() time.Time
 }
 
 func (c *connector) Connect(_ context.Context, mg resource.Managed) (reconciler.ExternalClient, error) {
@@ -268,6 +270,7 @@ func (c *connector) Connect(_ context.Context, mg resource.Managed) (reconciler.
 		log:          c.log.WithValues("incident", inc.Namespace+"/"+inc.Name),
 		rec:          c.rec,
 		now:          time.Now,
+		started:      c.started(),
 	}, nil
 }
 
@@ -297,6 +300,8 @@ type plan struct {
 	// finished probe ran for, to record (AnnotationVerifyProbed).
 	probe, probing bool
 	probed         string
+	// scrubSpec means spec.reanalysis still holds text of a check run from an earlier version.
+	scrubSpec bool
 }
 
 func (p plan) String() string {
@@ -306,6 +311,9 @@ func (p plan) String() string {
 	}
 	if p.consumeApplied {
 		parts = append(parts, "spec.applied consumed")
+	}
+	if p.scrubSpec {
+		parts = append(parts, "check output to remove from spec.reanalysis")
 	}
 	if p.requestReanalysis {
 		parts = append(parts, "reanalysis to request")
@@ -345,6 +353,7 @@ type external struct {
 	log          logging.Logger
 	rec          event.Recorder
 	now          func() time.Time
+	started      time.Time
 	plan         plan
 }
 
@@ -378,6 +387,9 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 
 	now := e.now()
 	before := inc.Status.DeepCopy()
+	scrubStatus(inc)
+	// Asked of a copy: the object itself is changed in Update, after the status is persisted.
+	staleSpec := scrubSpec(inc.DeepCopy())
 	reasonTrusted, hold := false, false
 	if inc.Spec.Closed && inc.Status.State != v1alpha1.StateClosed && inc.GetAnnotations()[v1alpha1.AnnotationClosedReason] != "" {
 		// Only an annotated close needs the answer: without one, closedBy says user whatever the policy is.
@@ -406,7 +418,7 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 	if !hold {
 		changes, consumed = applySpec(inc, now, reasonTrusted)
 	}
-	e.plan = plan{changes: changes, consumeApplied: consumed}
+	e.plan = plan{changes: changes, consumeApplied: consumed, scrubSpec: staleSpec}
 	var policy policyIssue
 	if e.identity != nil && e.cfg.Tenancy.Tenant(inc.Namespace) && hasScripts(inc.Spec.ConfinedHowToFix) {
 		// Live (briefly cached): without the admission policy no tenant identity is made.
@@ -421,6 +433,7 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 		e.plan.changes = append(e.plan.changes, observeApplyAction(inc, e.readApplyTarget(ctx, inc, now), now)...)
 	}
 	e.plan.changes = append(e.plan.changes, observeBudget(inc, now)...)
+	retryLogs(inc, e.started, now)
 
 	sort.Slice(pods, func(i, j int) bool { return pods[i].CreationTimestamp.Before(&pods[j].CreationTimestamp) })
 	for i := range pods {
@@ -491,7 +504,7 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 	inc.SetConditions(prv1.Available())
 
 	if e.plan.dirty || len(e.plan.stale) > 0 || e.plan.due || e.plan.requestReanalysis ||
-		e.plan.noVerdict != nil || e.plan.probe || e.plan.probed != "" {
+		e.plan.noVerdict != nil || e.plan.probe || e.plan.probed != "" || e.plan.scrubSpec {
 		return reconciler.ExternalObservation{ResourceExists: true, ResourceUpToDate: false, Diff: e.plan.String()}, nil
 	}
 	return reconciler.ExternalObservation{ResourceExists: true, ResourceUpToDate: true}, nil
@@ -536,10 +549,13 @@ func (e *external) Update(ctx context.Context, mg resource.Managed) error {
 			e.log.Info(c.message, append([]any{"reason", c.reason}, c.kv...)...)
 		}
 	}
-	if e.plan.consumeApplied {
-		inc.Spec.Applied = false
+	if e.plan.consumeApplied || e.plan.scrubSpec {
+		if e.plan.consumeApplied {
+			inc.Spec.Applied = false
+		}
+		scrubSpec(inc)
 		if err := e.kube.Update(ctx, inc); err != nil {
-			return fmt.Errorf("cannot reset spec.applied: %w", err)
+			return fmt.Errorf("cannot write spec (applied, reanalysis feedback): %w", err)
 		}
 	}
 	for i := range e.plan.stale {

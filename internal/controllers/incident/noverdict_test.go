@@ -3,6 +3,7 @@ package incident
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestNoVerdictOnFirstRun(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := noVerdictOnFirstRun(result{script: v1alpha1.ScriptVerify, exit: c.exit, output: "x"}, c.first)
+			got := noVerdictOnFirstRun(result{script: v1alpha1.ScriptVerify, exit: c.exit}, c.first)
 			if (got != nil) != c.want {
 				t.Errorf("got %+v, want a request %t", got, c.want)
 			}
@@ -77,14 +78,50 @@ func TestNoVerdictReanalysisDue(t *testing.T) {
 }
 
 func TestNoVerdictFeedback(t *testing.T) {
-	got := noVerdictFeedback(firstNoVerdict{script: v1alpha1.ScriptVerify, exit: 2, output: jqScopingStderr + "\n"})
-	want := "verify exited 2 on its first run, so it can never give a verdict (0 or 1): " + jqScopingStderr
+	got := noVerdictFeedback(firstNoVerdict{script: v1alpha1.ScriptVerify, exit: 2})
+	want := "verify: exit 2: the first run gave no verdict (0 or 1), so the script can never give one; " + outputNotStored
 	if got != want {
 		t.Errorf("feedback\n got %q\nwant %q", got, want)
 	}
-	long := noVerdictFeedback(firstNoVerdict{script: v1alpha1.ScriptPrecondition, exit: 2, output: strings.Repeat("é", 3000)})
-	if len(long) > maxFeedback {
-		t.Errorf("feedback is %d bytes, over the field's %d", len(long), maxFeedback)
+}
+
+// What the writer (alert-provider 0.2.121 and later) keeps of the feedback is what this expression finds, copied from it: the script
+// and its exit code. Asked of the real sentences, with every reason, and of a request an earlier version stored.
+func TestTheWriterReadsTheFeedback(t *testing.T) {
+	writer := regexp.MustCompile(`(?m)^(precondition|verify): exit [0-9]{1,3}\b`)
+	codes := map[string]string{"": "", // the script's own exit code: no reason
+		"the check could not be prepared in its pod":                  "check-not-prepared",
+		"the API server did not answer before the script ran":         "api-server-no-answer",
+		"a kubectl call of the script got no answer from the cluster": "call-not-answered",
+		"the script asked the cluster nothing":                        "cluster-not-asked",
+		"the script may not read pods' logs in that namespace":        "pod-logs-not-allowed",
+	}
+	for word, why := range wrapperReasons {
+		if codes[why] == "" {
+			t.Errorf("the reason %q (%q) has no code that the writer knows", word, why)
+		}
+	}
+	for _, s := range []v1alpha1.Script{v1alpha1.ScriptPrecondition, v1alpha1.ScriptVerify} {
+		for why, code := range codes {
+			f := noVerdictFeedback(firstNoVerdict{script: s, exit: wrapperExit, why: why})
+			if got := writer.FindAllString(f, -1); len(got) != 1 || got[0] != string(s)+": exit 70" {
+				t.Errorf("the writer finds %q in %q", got, f)
+			}
+			begin := string(s) + ": exit 70: the first run gave "
+			if code != "" {
+				begin = string(s) + ": exit 70 (reason: " + code + "): the first run gave "
+			}
+			if !strings.HasPrefix(f, begin) || !strings.Contains(f, why) {
+				t.Errorf("reason %q: got %q, want it to begin with %q", why, f, begin)
+			}
+		}
+		old := string(s) + " exited 2 on its first run, so it can never give a verdict (0 or 1): PLANTED"
+		if got := writer.FindAllString(old, -1); got != nil {
+			t.Fatalf("the control: the writer already found %q in the earlier sentence", got)
+		}
+		if got := writer.FindAllString(cleanFeedback(old), -1); len(got) != 1 || got[0] != string(s)+": exit 2" {
+			t.Errorf("the writer finds %q in the cleaned request %q", got, cleanFeedback(old))
+		}
 	}
 }
 
@@ -113,7 +150,7 @@ func requestOf(t *testing.T, patches []map[string]any) map[string]any {
 	return nil
 }
 
-// A precondition whose first run exits 2 is sent back at once, with its output, and no further
+// A precondition whose first run exits 2 is sent back at once, without its output, and no further
 // check or probe of that analysis starts.
 func TestAFirstRunWithoutAVerdictRequestsAReanalysis(t *testing.T) {
 	inc := newIncident(v1alpha1.StateOpen, withFirstPass())
@@ -136,8 +173,8 @@ func TestAFirstRunWithoutAVerdictRequestsAReanalysis(t *testing.T) {
 	if req["cause"] != string(v1alpha1.ReanalysisCauseCheckNoVerdict) {
 		t.Errorf("cause %v", req["cause"])
 	}
-	if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "precondition exited 2 on its first run") ||
-		!strings.Contains(fb, "doesn't have a resource type") {
+	if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "precondition: exit 2: ") ||
+		strings.Contains(fb, "doesn't have a resource type") {
 		t.Errorf("feedback %q", fb)
 	}
 	ann, _ := (*patches)[len(*patches)-1]["metadata"].(map[string]any)["annotations"].(map[string]any)
@@ -217,7 +254,7 @@ func TestTheFirstPassStartsTheVerifyProbe(t *testing.T) {
 	}
 }
 
-// A finished probe is recorded and deleted. Its exit 2 is sent back with verify's output, as for
+// A finished probe is recorded and deleted. Its exit 2 is sent back without verify's output, as for
 // the live cluster's jq-scoping verify; its exit 0 or 1 only records it, and never moves the state.
 func TestAFinishedProbe(t *testing.T) {
 	cases := []struct {
@@ -270,7 +307,7 @@ func TestAFinishedProbe(t *testing.T) {
 				t.Fatalf("request %v, want one %t", req, c.request)
 			}
 			if c.request {
-				if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "verify exited 2 on its first run") || !strings.Contains(fb, jqScopingStderr) {
+				if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "verify: exit 2: ") || strings.Contains(fb, jqScopingStderr) {
 					t.Errorf("feedback %q", fb)
 				}
 			}

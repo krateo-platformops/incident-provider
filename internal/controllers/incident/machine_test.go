@@ -94,7 +94,7 @@ func streakOf(c *v1alpha1.LastCheck, runs int32, since, last time.Duration) *v1a
 }
 
 func printed(r result, out string) result {
-	r.output = out
+	r.why = out
 	return r
 }
 
@@ -215,7 +215,7 @@ func TestRecordPrecondition(t *testing.T) {
 		return &v1alpha1.LastChecks{Precondition: lc(code, time.Minute)}
 	}
 	unknown := func(code *int32) *v1alpha1.LastChecks {
-		return &v1alpha1.LastChecks{Precondition: streakOf(lc(code, time.Minute), 1, time.Minute, time.Minute)}
+		return &v1alpha1.LastChecks{Precondition: streakOf(withOutput(lc(code, time.Minute), outputNotStored), 1, time.Minute, time.Minute)}
 	}
 	reproducedOpen := func(opts ...incOpt) *v1alpha1.Incident {
 		return newIncident(v1alpha1.StateOpen, append([]incOpt{withReproduced(metav1.ConditionTrue)}, opts...)...)
@@ -252,14 +252,14 @@ func TestRecordPrecondition(t *testing.T) {
 		{name: "a run already counted is not counted again", inc: reproducedOpen(withLastChecks(v1alpha1.LastChecks{Precondition: streakOf(lc(exit(2), 0), 3, 0, time.Minute)})), r: run(exit(2)),
 			want: want{state: v1alpha1.StateOpen, lastChecks: &v1alpha1.LastChecks{Precondition: streakOf(lc(exit(2), 0), 3, 0, time.Minute)}, reproduced: metav1.ConditionTrue}},
 		{name: "another unknown exit replaces the result and continues the streak", inc: reproducedOpen(withLastChecks(v1alpha1.LastChecks{Precondition: streakOf(lc(nil, 0), 2, -time.Minute, 0)})), r: run(exit(2)),
-			want: want{state: v1alpha1.StateOpen, lastChecks: &v1alpha1.LastChecks{Precondition: streakOf(lc(exit(2), time.Minute), 3, -time.Minute, time.Minute)}, reproduced: metav1.ConditionTrue}},
+			want: want{state: v1alpha1.StateOpen, lastChecks: &v1alpha1.LastChecks{Precondition: streakOf(withOutput(lc(exit(2), time.Minute), outputNotStored), 3, -time.Minute, time.Minute)}, reproduced: metav1.ConditionTrue}},
 		{name: "another result replaces it", inc: reproducedOpen(withLastChecks(v1alpha1.LastChecks{Precondition: lc(exit(1), 0)})), r: run(exit(2)),
 			want: want{state: v1alpha1.StateOpen, lastChecks: unknown(exit(2)), reproduced: metav1.ConditionTrue}},
-		{name: "an unknown result keeps its output", inc: reproducedOpen(), r: printed(run(exit(2)), "  error: you must specify only one resource\n"),
-			want: want{state: v1alpha1.StateOpen, lastChecks: &v1alpha1.LastChecks{Precondition: streakOf(withOutput(lc(exit(2), time.Minute), "error: you must specify only one resource"), 1, time.Minute, time.Minute)}, reproduced: metav1.ConditionTrue}},
-		{name: "the same unknown result again keeps the first output", inc: reproducedOpen(withLastChecks(v1alpha1.LastChecks{Precondition: streakOf(withOutput(lc(exit(2), 0), "first"), 1, 0, 0)})), r: printed(run(exit(2)), "second"),
+		{name: "an unknown result says that its output is not stored", inc: reproducedOpen(), r: run(exit(2)),
+			want: want{state: v1alpha1.StateOpen, lastChecks: &v1alpha1.LastChecks{Precondition: streakOf(withOutput(lc(exit(2), time.Minute), outputNotStored), 1, time.Minute, time.Minute)}, reproduced: metav1.ConditionTrue}},
+		{name: "the same unknown result again keeps the first text", inc: reproducedOpen(withLastChecks(v1alpha1.LastChecks{Precondition: streakOf(withOutput(lc(exit(2), 0), "first"), 1, 0, 0)})), r: printed(run(exit(2)), "second"),
 			want: want{state: v1alpha1.StateOpen, lastChecks: &v1alpha1.LastChecks{Precondition: streakOf(withOutput(lc(exit(2), 0), "first"), 2, 0, time.Minute)}, reproduced: metav1.ConditionTrue}},
-		{name: "a verdict keeps no output", inc: reproducedOpen(), r: printed(run(exit(1)), "holds"),
+		{name: "a verdict keeps no output", inc: reproducedOpen(), r: run(exit(1)),
 			want: want{state: v1alpha1.StateOpen, lastChecks: ran(exit(1)), reproduced: metav1.ConditionTrue}},
 	}
 	for _, tc := range cases {
@@ -305,10 +305,10 @@ func TestRecordVerify(t *testing.T) {
 		{name: "exit 0 after the window: Resolved", inc: verifying(), r: run(exit(0), 9*time.Minute),
 			want: want{state: v1alpha1.StateResolved, lastChecks: ran(exit(0), 9*time.Minute), resolution: resolvedAt(9 * time.Minute), reproduced: metav1.ConditionTrue}},
 		{name: "another exit after the window: unknown, stays Verifying", inc: verifying(), r: run(exit(2), 9*time.Minute),
-			want: want{state: v1alpha1.StateVerifying, lastChecks: &v1alpha1.LastChecks{Precondition: entered, Verify: streakOf(lc(exit(2), 9*time.Minute), 1, 9*time.Minute, 9*time.Minute)},
+			want: want{state: v1alpha1.StateVerifying, lastChecks: &v1alpha1.LastChecks{Precondition: entered, Verify: streakOf(withOutput(lc(exit(2), 9*time.Minute), outputNotStored), 1, 9*time.Minute, 9*time.Minute)},
 				verifyingSince: window, reproduced: metav1.ConditionTrue}},
 		{name: "a timeout after the window: unknown, stays Verifying", inc: verifying(), r: run(nil, 9*time.Minute),
-			want: want{state: v1alpha1.StateVerifying, lastChecks: &v1alpha1.LastChecks{Precondition: entered, Verify: streakOf(lc(nil, 9*time.Minute), 1, 9*time.Minute, 9*time.Minute)},
+			want: want{state: v1alpha1.StateVerifying, lastChecks: &v1alpha1.LastChecks{Precondition: entered, Verify: streakOf(withOutput(lc(nil, 9*time.Minute), outputNotStored), 1, 9*time.Minute, 9*time.Minute)},
 				verifyingSince: window, reproduced: metav1.ConditionTrue}},
 		{name: "the window starts at verifyingSince", inc: verifying(withVerifyingSince(4 * time.Minute)), r: run(exit(1), 6*time.Minute),
 			want: want{state: v1alpha1.StateVerifying, lastChecks: ran(exit(1), 6*time.Minute), verifyingSince: ptr.To(at(4 * time.Minute)), reproduced: metav1.ConditionTrue}},
@@ -470,22 +470,24 @@ func TestLifecycle(t *testing.T) {
 }
 
 func TestOutputOf(t *testing.T) {
-	long := strings.Repeat("a", maxOutput-1) + "é" + "tail"
 	cases := []struct {
 		name string
 		exit *int32
-		out  string
+		why  string
 		want string
 	}{
-		{name: "a verdict keeps nothing", exit: exit(0), out: "gone", want: ""},
-		{name: "an unknown exit keeps the output, trimmed", exit: exit(2), out: "\n jq: error \n", want: "jq: error"},
-		{name: "no exit keeps the reason", exit: nil, out: "timed out", want: "timed out"},
-		{name: "a long output is cut on a rune boundary", exit: exit(2), out: long, want: strings.Repeat("a", maxOutput-1)},
+		{name: "a verdict keeps nothing", exit: exit(0), want: ""},
+		{name: "an unknown exit says the output is not stored", exit: exit(2), want: outputNotStored},
+		{name: "no exit keeps the controller's reason", why: whyNeverRan, want: whyNeverRan + "; " + outputNotStored},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := outputOf(tc.exit, tc.out); got != tc.want {
+			got := outputOf(tc.exit, tc.why)
+			if got != tc.want {
 				t.Errorf("outputOf = %q, want %q", got, tc.want)
+			}
+			if got != "" && !ownOutput.MatchString(got) {
+				t.Errorf("%q is not recognised as the controller's own", got)
 			}
 		})
 	}
@@ -581,7 +583,7 @@ func TestNoVerdictBound(t *testing.T) {
 				if s == "" {
 					t.Fatalf("run %d: no current script", i+1)
 				}
-				record(inc, tc.cfg, printed(result{script: s, exit: r.code, at: t0.Add(r.d)}, "error: the server doesn't have a resource type \"nodes\""), t0.Add(r.d))
+				record(inc, tc.cfg, result{script: s, exit: r.code, at: t0.Add(r.d)}, t0.Add(r.d))
 				syncChecksUnknown(inc, t0.Add(r.d))
 				c := inc.GetCondition(v1alpha1.TypeChecksUnknown)
 				if wantTrue := tc.unknownAfter != 0 && i+1 >= tc.unknownAfter; (c.Status == metav1.ConditionTrue) != wantTrue {
@@ -593,8 +595,8 @@ func TestNoVerdictBound(t *testing.T) {
 				if c.Reason != tc.wantReason {
 					t.Errorf("ChecksUnknown reason = %s, want %s", c.Reason, tc.wantReason)
 				}
-				if !strings.Contains(c.Message, `doesn't have a resource type "nodes"`) {
-					t.Errorf("ChecksUnknown message %q lacks the output excerpt", c.Message)
+				if !strings.Contains(c.Message, outputNotStored) {
+					t.Errorf("ChecksUnknown message %q does not say that the output is not stored", c.Message)
 				}
 				if s := currentScript(cfg.Tenancy, inc); s != "" {
 					t.Errorf("currentScript = %q once stopped, want none", s)
@@ -618,12 +620,12 @@ func TestNoVerdictMessage(t *testing.T) {
 	c := cfg
 	c.NoVerdictRuns = 1
 	inc := newIncident(v1alpha1.StateOpen)
-	changes := record(inc, c, printed(result{script: v1alpha1.ScriptPrecondition, exit: exit(2), at: t0}, strings.Repeat("x", 600)), t0)
+	changes := record(inc, c, result{script: v1alpha1.ScriptPrecondition, exit: exit(2), at: t0}, t0)
 	cond := inc.GetCondition(v1alpha1.TypeChecksUnknown)
 	if cond.Status != metav1.ConditionTrue || len(changes) != 1 || changes[0].reason != "ChecksUnknown" {
 		t.Fatalf("condition %+v, changes %+v: want ChecksUnknown True and one ChecksUnknown change", cond, changes)
 	}
-	want := "precondition gave no verdict in 1 consecutive runs over 0s, the last exit 2: " + strings.Repeat("x", maxConditionOutput) +
+	want := "precondition gave no verdict in 1 consecutive runs over 0s, the last exit 2; " + outputNotStored +
 		"; it no longer runs: spec.applied, spec.closed or spec.reanalysis moves the incident"
 	if cond.Message != want {
 		t.Errorf("message:\n got %q\nwant %q", cond.Message, want)

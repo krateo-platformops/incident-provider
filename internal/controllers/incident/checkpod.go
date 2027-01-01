@@ -70,6 +70,9 @@ var shimText string
 func wrapped(pod *corev1.Pod) {
 	c := &pod.Spec.Containers[0]
 	c.Command = []string{"bash", scriptDir + "/" + wrapperKey, scriptDir + "/" + scriptKey}
+	// Nothing of the log goes into the pod's status: the output of a check is not stored (see output.go). The
+	// termination message holds the wrapper's one-word reason only.
+	pod.Spec.Containers[0].TerminationMessagePolicy = corev1.TerminationMessageReadFile
 }
 
 // CheckPods builds the pods that run precondition and verify.
@@ -315,11 +318,11 @@ func resultOf(pod *corev1.Pod, timeout time.Duration, now time.Time) (r result, 
 			return r, false
 		}
 		r.at = overdue
-		r.output = fmt.Sprintf("the check did not finish within %s of its pod's creation", timeout+pendingGrace)
+		r.why = fmt.Sprintf("the check did not finish within %s of its pod's creation", timeout+pendingGrace)
 		return r, true
 	}
 	if pod.Status.Reason == "DeadlineExceeded" {
-		r.output = fmt.Sprintf("the check was stopped at its %s deadline", timeout)
+		r.why = fmt.Sprintf("the check was stopped at its %s deadline", timeout)
 	}
 
 	r.at = overdue
@@ -336,9 +339,14 @@ func resultOf(pod *corev1.Pod, timeout time.Duration, now time.Time) (r result, 
 		}
 		if pod.Status.Reason != "DeadlineExceeded" && t.ExitCode >= 0 && t.ExitCode <= 255 {
 			r.exit = ptr.To(t.ExitCode)
-			// The container's termination message falls back to the end of its log on a failure.
-			r.output = t.Message
+			if t.ExitCode == wrapperExit {
+				// One of the controller's own sentences, or nothing: the text itself is never used.
+				r.why = wrapperReasons[t.Message]
+			}
 		}
+	}
+	if r.exit == nil && r.why == "" {
+		r.why = whyNeverRan
 	}
 	return r, true
 }

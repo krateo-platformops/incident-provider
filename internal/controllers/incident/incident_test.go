@@ -629,15 +629,21 @@ func TestResultOf(t *testing.T) {
 			wantDone: true, wantExit: exit(1), wantAt: t0.Add(5 * time.Second)},
 		{name: "another exit", pod: checkPod(inc, v1alpha1.ScriptPrecondition, t0, exit(2), t0.Add(5*time.Second)), now: now,
 			wantDone: true, wantExit: exit(2), wantAt: t0.Add(5 * time.Second)},
-		{name: "another exit with a message", pod: withMessage(checkPod(inc, v1alpha1.ScriptPrecondition, t0, exit(2), t0.Add(5*time.Second)), "jq: error: Invalid escape"), now: now,
-			wantDone: true, wantExit: exit(2), wantAt: t0.Add(5 * time.Second), wantOutput: "jq: error: Invalid escape"},
+		{name: "a message on the pod is not read", pod: withMessage(checkPod(inc, v1alpha1.ScriptPrecondition, t0, exit(2), t0.Add(5*time.Second)), "jq: error: Invalid escape"), now: now,
+			wantDone: true, wantExit: exit(2), wantAt: t0.Add(5 * time.Second)},
+		{name: "the wrapper's word becomes the controller's sentence", pod: withMessage(checkPod(inc, v1alpha1.ScriptPrecondition, t0, exit(70), t0.Add(5*time.Second)), "noanswer"), now: now,
+			wantDone: true, wantExit: exit(70), wantAt: t0.Add(5 * time.Second), wantOutput: wrapperReasons["noanswer"]},
+		{name: "any other text with exit 70 is not used", pod: withMessage(checkPod(inc, v1alpha1.ScriptPrecondition, t0, exit(70), t0.Add(5*time.Second)), "noanswer PLANTED"), now: now,
+			wantDone: true, wantExit: exit(70), wantAt: t0.Add(5 * time.Second)},
+		{name: "the wrapper's word with another exit is not used", pod: withMessage(checkPod(inc, v1alpha1.ScriptPrecondition, t0, exit(2), t0.Add(5*time.Second)), "noanswer"), now: now,
+			wantDone: true, wantExit: exit(2), wantAt: t0.Add(5 * time.Second)},
 		{name: "killed at the deadline", pod: deadline(checkPod(inc, v1alpha1.ScriptPrecondition, t0, exit(137), t0.Add(time.Minute))), now: now,
 			wantDone: true, wantAt: t0.Add(time.Minute), wantOutput: "the check was stopped at its 1m0s deadline"},
 		{name: "failed before running", pod: func() corev1.Pod {
 			p := checkPod(inc, v1alpha1.ScriptPrecondition, t0, nil, time.Time{})
 			p.Status.Phase = corev1.PodFailed
 			return p
-		}(), now: now, wantDone: true, wantAt: t0.Add(time.Minute)},
+		}(), now: now, wantDone: true, wantAt: t0.Add(time.Minute), wantOutput: whyNeverRan},
 		{name: "pending inside its deadline", pod: func() corev1.Pod {
 			p := checkPod(inc, v1alpha1.ScriptPrecondition, t0, nil, time.Time{})
 			p.Status.Phase, p.Status.StartTime = corev1.PodPending, nil
@@ -668,8 +674,8 @@ func TestResultOf(t *testing.T) {
 			if r.script != v1alpha1.ScriptPrecondition {
 				t.Errorf("script = %s", r.script)
 			}
-			if r.output != tc.wantOutput {
-				t.Errorf("output = %q, want %q", r.output, tc.wantOutput)
+			if r.why != tc.wantOutput {
+				t.Errorf("why = %q, want %q", r.why, tc.wantOutput)
 			}
 		})
 	}

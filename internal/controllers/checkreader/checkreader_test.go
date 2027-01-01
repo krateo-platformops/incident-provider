@@ -223,7 +223,7 @@ func TestSyncWritesTheTenantRole(t *testing.T) {
 	if role.ResourceVersion != before {
 		t.Error("an unchanged tenant role was written again")
 	}
-	// The platform role is still the cluster reader.
+	// The platform role is still the cluster reader, without a pod's log.
 	cr := &rbacv1.ClusterRole{}
 	_ = c.Get(context.Background(), client.ObjectKey{Name: "check-reader"}, cr)
 	if diff := cmp.Diff(Rules(scoped), cr.Rules); diff != "" {

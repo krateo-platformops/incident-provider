@@ -67,11 +67,11 @@ tests:
       - equal: {path: spec.podSelector, value: {matchLabels: {app.kubernetes.io/component: incident-check}}}
   - it: renders one NetworkPolicy and one CiliumNetworkPolicy, in that order, and nothing after them
     asserts:
-      - hasDocuments: {count: 8}
+      - hasDocuments: {count: 9}
       - isKind: {of: NetworkPolicy}
-        documentIndex: 6
-      - isKind: {of: CiliumNetworkPolicy}
         documentIndex: 7
+      - isKind: {of: CiliumNetworkPolicy}
+        documentIndex: 8
   - it: refuses an address list, which only the address mode takes
     set:
       checks.networkPolicy.apiServer: [{cidr: 10.0.0.1/32, ports: [443]}]
@@ -90,6 +90,6 @@ tests:
       checks.networkPolicy.apiServerEgress: external
       checks.networkPolicy.apiServerPorts: []
     asserts:
-      - hasDocuments: {count: 7}
+      - hasDocuments: {count: 8}
       - isKind: {of: NetworkPolicy}
-        documentIndex: 6
+        documentIndex: 7

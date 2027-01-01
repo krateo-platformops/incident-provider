@@ -1,0 +1,48 @@
+suite: the check service account has a role of its own
+templates:
+  - templates/checks.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+set:
+  checks.networkPolicy.enabled: false
+tests:
+  - it: binds only the chart's reader by default
+    documentSelector: {path: kind, value: ClusterRoleBinding, matchMany: true}
+    asserts:
+      - equal: {path: roleRef.name, value: incident-provider-check-reader}
+      - equal: {path: metadata.name, value: incident-provider-check-reader}
+      - equal: {path: subjects, value: [{kind: ServiceAccount, name: incident-check, namespace: krateo-incident-checks}]}
+  - it: binds a role named in the values besides it
+    set:
+      checks.clusterRoles: [my-reader]
+    documentSelector: {path: metadata.name, value: incident-provider-check-my-reader}
+    asserts:
+      - isKind: {of: ClusterRoleBinding}
+      - equal: {path: roleRef.name, value: my-reader}
+  - it: refuses view, and says what to do
+    set:
+      checks.clusterRoles: [my-reader, view]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks.clusterRoles names view\. .*Take view out of checks.clusterRoles'}
+  - it: refuses edit, and says what to do
+    set:
+      checks.clusterRoles: [my-reader, edit]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks.clusterRoles names edit\. .*Take edit out of checks.clusterRoles'}
+  - it: refuses admin, and says what to do
+    set:
+      checks.clusterRoles: [my-reader, admin]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks.clusterRoles names admin\. .*Take admin out of checks.clusterRoles'}
+  - it: refuses cluster-admin, and says what to do
+    set:
+      checks.clusterRoles: [my-reader, cluster-admin]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks.clusterRoles names cluster-admin\. .*Take cluster-admin out of checks.clusterRoles'}
+  - it: a role of your own whose name contains one of them is not refused
+    set:
+      checks.clusterRoles: [view-extra]
+    documentSelector: {path: metadata.name, value: incident-provider-check-view-extra}
+    asserts:
+      - equal: {path: roleRef.name, value: view-extra}

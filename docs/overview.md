@@ -88,10 +88,15 @@ ends it. When the streak reaches `noVerdictRuns` runs (6 by default) or lasts
 `noVerdictFor` (24 hours by default), the script stops and the incident gets
 `ChecksUnknown=True`, reason `PreconditionNoVerdict` (`Open`) or
 `VerifyNoVerdict` (`Verifying`), whose message carries the run count, the last
-exit code and the start of the last output. The incident stays in its state:
+exit code (or that there was none) and the controller's own reason. The controller
+copies nothing of what a check prints: not into the incident, its conditions, an
+event, its own log or a request for a new analysis. Run the script to see it. The incident stays in its state:
 stuck is now visible, not silent. `spec.applied`, `spec.closed`,
 `spec.reanalysis` (new scripts) or an IncidentApply run that exits `0` moves
-it; the condition then turns `False`, reason `ChecksResumed`. An unknown
+it; the condition then turns `False`, reason `ChecksResumed`. A script that
+stopped because it may not read a pod's log runs again by itself when the
+controller starts, which the chart makes it do when `checks.podLogNamespaces`
+changes. An unknown
 result recorded by 0.7.0 or earlier starts its streak at its `since`, so an incident
 stuck for longer than `noVerdictFor` stops at its next run.
 
@@ -311,10 +316,10 @@ default), holding only the check pods and their read-only service account:
 
 - the script from a ConfigMap owned by the pod, run with bash; the image has
   bash, kubectl and jq;
-- the service account `incident-check`, bound to `view` and to
-  `incident-provider-check-reader`, which reads every resource but Secrets
-  and subresources, its rules kept current from discovery by the controller;
-  no writes;
+- the service account `incident-check`, with a role of its own,
+  `incident-provider-check-reader`: every resource but Secrets and
+  subresources, its rules kept current from discovery by the controller; pods'
+  logs only in the namespaces of `checks.podLogNamespaces`; no writes;
 - no DNS, and a NetworkPolicy allowing egress to the apiserver only, and no
   ingress (effective only where the cluster enforces NetworkPolicy; see
   [configuration](./configuration.md));

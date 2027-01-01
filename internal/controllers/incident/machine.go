@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -72,33 +71,13 @@ type result struct {
 	// exit is nil when the run produced no exit code: a timeout, or a pod that never ran.
 	exit *int32
 	at   time.Time
-	// output is what the run printed, or why it gave no exit code.
-	output string
+	// why is the controller's own reason for an unknown result, never anything the run printed.
+	why string
 }
-
-// maxOutput bounds lastChecks output, in bytes.
-const maxOutput = 512
 
 // known reports whether exit is a verdict: 0 the incident is gone, 1 it holds.
 func known(exit *int32) bool {
 	return exit != nil && (*exit == 0 || *exit == 1)
-}
-
-// outputOf is the output kept for a run of exit: the start of out for an unknown result, cut to
-// maxOutput on a UTF-8 boundary, and nothing for a verdict.
-func outputOf(exit *int32, out string) string {
-	if known(exit) {
-		return ""
-	}
-	out = strings.TrimSpace(out)
-	if len(out) <= maxOutput {
-		return out
-	}
-	cut := maxOutput
-	for cut > 0 && !utf8.RuneStart(out[cut]) {
-		cut--
-	}
-	return out[:cut]
 }
 
 // change is a state change worth an event and an INFO log line.
@@ -162,9 +141,24 @@ func syncChecksUnknown(inc *v1alpha1.Incident, now time.Time) {
 		Type:               v1alpha1.TypeChecksUnknown,
 		Status:             metav1.ConditionFalse,
 		Reason:             v1alpha1.ReasonChecksResumed,
-		Message:            "the script that gave no verdict is no longer current",
+		Message:            checksResumedMessage,
 		LastTransitionTime: metav1.NewTime(now).Rfc3339Copy(),
 	})
+}
+
+// retryLogs lets a script run again that stopped because it could not read a pod's log: the right may be there now. The chart
+// restarts the controller when the namespaces with that right change, so a script that stopped before this controller started
+// (started) gets a new streak; without the right it stops again. The exit code stays until a run gives another.
+func retryLogs(inc *v1alpha1.Incident, started, now time.Time) {
+	s := scriptOf(inc.Status.State)
+	c := inc.GetCondition(v1alpha1.TypeChecksUnknown)
+	if s == "" || !stopped(inc, s) || !c.LastTransitionTime.Time.Before(started) || !strings.Contains(c.Message, "; "+wrapperReasons["nologs"]+"; ") {
+		return
+	}
+	at := metav1.NewTime(now).Rfc3339Copy()
+	(*slot(inc.Status.LastChecks, s)).NoVerdict = &v1alpha1.NoVerdict{Runs: 1, Since: at, Last: at}
+	inc.SetConditions(prv1.Condition{Type: v1alpha1.TypeChecksUnknown, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonChecksResumed, Message: checksRetriedMessage, LastTransitionTime: at})
 }
 
 // scriptBody is the bash source of a script: from spec.confinedHowToFix for a tenant incident,
@@ -232,12 +226,12 @@ func slot(lc *v1alpha1.LastChecks, s v1alpha1.Script) **v1alpha1.LastCheck {
 	return &lc.Verify
 }
 
-// setLastCheck records a result of s at at, with the output of an unknown precondition or verify
+// setLastCheck records a result of s at at, with outputOf for an unknown precondition or verify
 // result. A precondition or verify result equal to the one recorded keeps its since and output, so
 // a check that keeps giving the same verdict changes nothing. An unknown precondition or verify
 // result extends the no-verdict streak, once per run; a verdict ends it. Every apply run replaces
 // the entry.
-func setLastCheck(inc *v1alpha1.Incident, s v1alpha1.Script, exit *int32, output string, at time.Time) {
+func setLastCheck(inc *v1alpha1.Incident, s v1alpha1.Script, exit *int32, why string, at time.Time) {
 	if inc.Status.LastChecks == nil {
 		inc.Status.LastChecks = &v1alpha1.LastChecks{}
 	}
@@ -258,7 +252,7 @@ func setLastCheck(inc *v1alpha1.Incident, s v1alpha1.Script, exit *int32, output
 		prev.NoVerdict = nv
 		return
 	}
-	*p = &v1alpha1.LastCheck{Exit: exit, Since: since, Output: outputOf(exit, output), NoVerdict: nv}
+	*p = &v1alpha1.LastCheck{Exit: exit, Since: since, Output: outputOf(exit, why), NoVerdict: nv}
 }
 
 // streak is the no-verdict streak after prev with one more unknown run, ended at at. It is nil
@@ -450,7 +444,7 @@ func owners(inc *v1alpha1.Incident, path ...string) map[string]bool {
 // unknown and moves no state; enough unknown runs in a row stop the script (see noVerdict).
 // Recording the same result twice changes nothing.
 func record(inc *v1alpha1.Incident, cfg Config, r result, now time.Time) []change {
-	setLastCheck(inc, r.script, r.exit, r.output, r.at)
+	setLastCheck(inc, r.script, r.exit, r.why, r.at)
 	if !known(r.exit) {
 		return noVerdict(inc, cfg, r, now)
 	}
@@ -493,7 +487,7 @@ func record(inc *v1alpha1.Incident, cfg Config, r result, now time.Time) []chang
 
 // noVerdict stops the script of an unknown result once its no-verdict streak reaches
 // cfg.NoVerdictRuns runs or lasts cfg.NoVerdictFor: it sets ChecksUnknown True, naming the script,
-// with the last exit code and output. currentScript then returns no script for the state.
+// with the last exit code. currentScript then returns no script for the state.
 func noVerdict(inc *v1alpha1.Incident, cfg Config, r result, now time.Time) []change {
 	if stopped(inc, r.script) {
 		return nil
@@ -510,11 +504,10 @@ func noVerdict(inc *v1alpha1.Incident, cfg Config, r result, now time.Time) []ch
 	if r.exit != nil {
 		last = fmt.Sprintf("exit %d", *r.exit)
 	}
-	msg := fmt.Sprintf("%s gave no verdict in %d consecutive runs over %s, the last %s", r.script, nv.Runs, lasted, last)
-	if out := excerpt(outputOf(r.exit, r.output), maxConditionOutput); out != "" {
-		msg += ": " + out
+	if r.why != "" {
+		last += "; " + r.why // never ": ", see oldReasonMark
 	}
-	msg += "; it no longer runs: spec.applied, spec.closed or spec.reanalysis moves the incident"
+	msg := checksUnknownMessage(fmt.Sprintf("%s gave no verdict in %d consecutive runs over %s, the last %s", r.script, nv.Runs, lasted, last))
 	inc.SetConditions(prv1.Condition{
 		Type:               v1alpha1.TypeChecksUnknown,
 		Status:             metav1.ConditionTrue,
@@ -524,20 +517,6 @@ func noVerdict(inc *v1alpha1.Incident, cfg Config, r result, now time.Time) []ch
 	})
 	return []change{{reason: "ChecksUnknown", message: msg,
 		kv: []any{"state", string(inc.Status.State), "script", string(r.script), "exit", last, "runs", nv.Runs}}}
-}
-
-// maxConditionOutput bounds the output excerpt in the ChecksUnknown message, in bytes.
-const maxConditionOutput = 256
-
-// excerpt is the start of s, cut to n bytes on a UTF-8 boundary.
-func excerpt(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }
 
 // alertState is what reading the Alert in spec.alertRef found.

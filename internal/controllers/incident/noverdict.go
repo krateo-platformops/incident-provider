@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,7 +22,7 @@ import (
 // problem: a jq program that indexes a string, a resource type the cluster does not serve. Left to
 // itself it would run NoVerdictRuns times and end in ChecksUnknown, and the incident would never
 // have a verdict. Instead the controller asks the writer for a new analysis at once (cause
-// CheckNoVerdict), with the script, its exit code and its output as feedback, once per analysis
+// CheckNoVerdict), with the script and its exit code as feedback, once per analysis
 // and at most v1alpha1.NoVerdictReanalysisBudget times per incident.
 //
 // verify normally first runs only once the incident is Verifying, after the fix. So on an Open
@@ -37,7 +36,8 @@ import (
 type firstNoVerdict struct {
 	script v1alpha1.Script
 	exit   int32
-	output string
+	// why is the controller's own reason, or empty.
+	why string
 }
 
 // noVerdictOnFirstRun is r as a firstNoVerdict when it is a first run (first: the script had no
@@ -48,7 +48,7 @@ func noVerdictOnFirstRun(r result, first bool) *firstNoVerdict {
 	if !first || r.exit == nil || known(r.exit) {
 		return nil
 	}
-	return &firstNoVerdict{script: r.script, exit: *r.exit, output: r.output}
+	return &firstNoVerdict{script: r.script, exit: *r.exit, why: r.why}
 }
 
 // analysisID names the incident's current analysis: status.reanalysis.count, 0 for the first.
@@ -90,17 +90,22 @@ func noVerdictReanalysisDue(inc *v1alpha1.Incident) bool {
 	return ok && n < v1alpha1.NoVerdictReanalysisBudget
 }
 
-// maxFeedback is spec.reanalysis.feedback's MaxLength.
-const maxFeedback = 2000
+// firstRunTail follows "<script>: exit <code>" in the feedback.
+const firstRunTail = ": the first run gave no verdict (0 or 1), so the script can never give one"
 
-// noVerdictFeedback is the request's feedback: the script, its exit code and its output, cut to
-// the field's limit.
+// noVerdictFeedback is the request's feedback: the script, its exit code and the controller's reason. What it printed is not
+// stored (see output.go). The writer looks for a line that begins "<script>: exit <code>", and for the reason's fixed code (reasonCodes)
+// right after it, so the sentence begins that way.
 func noVerdictFeedback(f firstNoVerdict) string {
-	msg := fmt.Sprintf("%s exited %d on its first run, so it can never give a verdict (0 or 1)", f.script, f.exit)
-	if out := strings.TrimSpace(f.output); out != "" {
-		msg += ": " + out
+	head := fmt.Sprintf("%s: exit %d", f.script, f.exit)
+	if code := reasonCodes[f.why]; code != "" {
+		head += " (reason: " + code + ")"
 	}
-	return excerpt(msg, maxFeedback)
+	head += firstRunTail
+	if f.why != "" {
+		head += "; " + f.why
+	}
+	return noVerdictText(head)
 }
 
 // requestNoVerdictReanalysis sets spec.reanalysis (cause CheckNoVerdict) with f's feedback and the

@@ -85,7 +85,8 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.createNamespace`, `checks.namespacePodSecurity` | `true`, `restricted` | create it, with `pod-security.kubernetes.io/enforce: restricted` (and `enforce-version: latest`); empty `checks.namespacePodSecurity` writes no pod-security label, for a platform that labels every namespace itself (a vCluster with `policies.podSecurityStandard` does, and two writers of one label are redeployed over and over) |
 | `checks.timeoutSeconds` | `60` | the check deadline |
 | `checks.serviceAccount` | `incident-check` | the check pods' identity |
-| `checks.clusterRoles` | `[view]` | cluster roles bound to it besides `incident-provider-check-reader` |
+| `checks.clusterRoles` | `[]` | more cluster roles bound to it besides `incident-provider-check-reader`; `view`, `edit`, `admin` and `cluster-admin` are refused when the chart renders |
+| `checks.podLogNamespaces` | left out: the namespaces of `checks.platformNamespaces` | namespaces in which a platform incident's checks may read pods' logs; `[]`: none; see [below](#what-the-check-pods-can-do) |
 | `checks.readerRefresh` | `5m` | how often the controller rewrites `incident-provider-check-reader` from discovery |
 | `checks.image.*` | `ghcr.io/krateo-platformops/incident-provider-check`, appVersion | bash, kubectl and jq |
 | `checks.platformNamespaces` | the release namespace | namespaces whose incidents run under the platform identity; everything else is a tenant. Only alert-provider's home namespace until alert-provider has the same list |
@@ -105,7 +106,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 
 - **Read:** `get`, `list`, `watch` on every resource the API server serves,
   in every group, except Secrets (in any group) and subresources, through
-  `incident-provider-check-reader`; plus `view`, which adds pods' logs. RBAC
+  `incident-provider-check-reader`. RBAC
   cannot subtract, and a wildcard would include Secrets, so the controller
   writes that role's rules from discovery, at start and every
   `checks.readerRefresh`: a resource installed later becomes readable within
@@ -113,6 +114,34 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   Subresources stay out because they read past the object: a node's, pod's or
   service's `proxy` reaches endpoints other than the apiserver. Nothing grants
   writes.
+- **Pods' logs: only in a list of namespaces.** `checks.podLogNamespaces`
+  names them; left out, they are those of `checks.platformNamespaces`. The role
+  `incident-provider-check-logs` (`get` on `pods/log`, nothing else) is bound by
+  a RoleBinding in each. A script that reads a log elsewhere ends as unknown,
+  never as a verdict, with the reason "the script may not read pods' logs in
+  that namespace": write such a check from the pod's status and its events. When
+  the list changes, the chart restarts the controller, and a check that had
+  stopped for that reason runs again by itself; if it still may not read the
+  log, it stops again after `noVerdictRuns` runs. A
+  namespace you name must exist, or the install or upgrade is refused before
+  anything changes. One that only comes from `checks.platformNamespaces` and does
+  not exist is left out, named in the release notes and in the annotation
+  `observability.krateo.io/pod-log-namespaces-missing` of that role, and bound by
+  the next upgrade after it exists. **If you delete a namespace you named, take
+  it out of the list first:** otherwise every later upgrade is refused until it
+  is out or the namespace exists again. A role in `checks.clusterRoles` that
+  holds `pods/log` grants access to logs in all namespaces; only for
+  administrators. Checks of tenant incidents
+  read the logs of their own namespace, as before.
+- **What a check may print:** names, counts, states and times. What it prints
+  is stored nowhere: the Incident, its conditions and the request for a new
+  analysis hold the exit code and a reason in the controller's own words. It is
+  in the check pod's own log until the controller deletes the pod, and a log
+  collector may copy it from there. A pod's log can hold anything the program
+  wrote: personal data, addresses, a password or a token. So a script reads a log to
+  decide and never prints lines of it: `kubectl logs ... | grep -c <pattern>`
+  or `grep -q`, not `kubectl logs ... | tail`. The same goes for ConfigMaps and
+  whole objects (`-o yaml`).
 - **A check that got no answer from the cluster is reported as unknown.** A check pod does not run the script directly: it runs the
   controller's own `wrapper.sh` (a key of the check's ConfigMap, like the script; no new image), which first asks the API server
   `/version` (a question every identity may ask, so it needs no right) and runs the script with a `kubectl` first in its `PATH`. That

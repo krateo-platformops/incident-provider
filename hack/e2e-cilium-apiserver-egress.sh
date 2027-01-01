@@ -35,6 +35,7 @@ echo "== the apiserver is $ip:$port; the kubelet of the same machine is $ip:1025
 [ "$port" != 10250 ] || fail "the apiserver listens on 10250: this test cannot tell the two apart"
 
 need kubectl create namespace "$NS"
+need kubectl create namespace krateo-system # the release namespace: the chart puts the right to read pod logs there
 need kubectl -n "$NS" run probe --image="$PROBE_IMAGE" --labels=app.kubernetes.io/component=incident-check \
   --restart=Never --command -- sleep 3600
 need kubectl -n "$NS" wait --for=condition=Ready pod/probe --timeout=180s

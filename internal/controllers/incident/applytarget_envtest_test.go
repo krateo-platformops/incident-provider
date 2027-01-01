@@ -160,12 +160,6 @@ func startEnvtest(t *testing.T, edits ...func(*Config)) (context.Context, client
 	envMgr, envConfig = mgr, cfg
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go func() {
-		if err := mgr.Start(ctx); err != nil {
-			t.Errorf("manager stopped: %v", err)
-		}
-	}()
-
 	kube, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)
@@ -175,8 +169,20 @@ func startEnvtest(t *testing.T, edits ...func(*Config)) (context.Context, client
 			t.Fatal(err)
 		}
 	}
+	// What a test wants in the cluster before the controllers first look at it, as after an upgrade.
+	if envSeed != nil {
+		envSeed(ctx, kube)
+	}
+	go func() {
+		if err := mgr.Start(ctx); err != nil {
+			t.Errorf("manager stopped: %v", err)
+		}
+	}()
 	return ctx, kube, disc
 }
+
+// envSeed, when a test sets it, runs before startEnvtest starts the manager.
+var envSeed func(context.Context, client.Client)
 
 // TestApplyActionStaleEnvtest runs the Incident reconciler against a real API server, and changes
 // which versions of the target's CRD it serves.

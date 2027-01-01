@@ -249,9 +249,6 @@ func TestPlatformIdentityOutputNeverReachesATenantIncident(t *testing.T) {
 		for _, c := range e.plan.changes {
 			b.WriteString(c.message)
 		}
-		if e.plan.noVerdict != nil {
-			b.WriteString(e.plan.noVerdict.output)
-		}
 		return b.String()
 	}
 
@@ -275,14 +272,14 @@ func TestPlatformIdentityOutputNeverReachesATenantIncident(t *testing.T) {
 	})
 	t.Run("a run under its own namespace's identity is recorded", func(t *testing.T) {
 		inc, e, _ := run(t, tenantIncident(tenantA), ServiceAccountName(tenantA))
-		if s := texts(inc, e); !strings.Contains(s, leak) {
-			t.Fatalf("the confined run's output must be recorded, got %q", s)
+		if lc := inc.Status.LastChecks; lc == nil || lc.Precondition == nil || strings.Contains(texts(inc, e), leak) {
+			t.Fatalf("its own run must be recorded, without what it printed: %q", texts(inc, e))
 		}
 	})
 	t.Run("a platform incident keeps reading its platform run", func(t *testing.T) {
 		inc, e, _ := run(t, newIncident(v1alpha1.StateOpen), "incident-check")
-		if s := texts(inc, e); !strings.Contains(s, leak) {
-			t.Fatalf("a platform incident must record its run's output, got %q", s)
+		if lc := inc.Status.LastChecks; lc == nil || lc.Precondition == nil || strings.Contains(texts(inc, e), leak) {
+			t.Fatalf("a platform incident must record its run, without what it printed: %q", texts(inc, e))
 		}
 	})
 	t.Run("an unconfined probe is dropped unread", func(t *testing.T) {
@@ -817,8 +814,8 @@ func TestARunAcrossASweptIdentityIsNotRecorded(t *testing.T) {
 
 	// Same generation: recorded.
 	inc, _ := observe(finished(tenantIncident(tenantA), gen1))
-	if lc := inc.Status.LastChecks; lc == nil || lc.Precondition == nil || lc.Precondition.Output != forbidden {
-		t.Fatalf("a run under the current identity must be recorded, got %+v", lc)
+	if lc := inc.Status.LastChecks; lc == nil || lc.Precondition == nil || lc.Precondition.Output != outputNotStored {
+		t.Fatalf("a run under the current identity must be recorded, without what it printed, got %+v", lc)
 	}
 
 	// The sweeper deletes the identity; the next check recreates it: new UIDs.

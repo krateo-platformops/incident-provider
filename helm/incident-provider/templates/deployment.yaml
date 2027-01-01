@@ -17,6 +17,8 @@ spec:
       annotations:
         # The controller reads the template at start: a change rolls the pod.
         checksum/check-pod: {{ include "incident-provider.checkPod" . | sha256sum }}
+        # At its start the controller tries the checks again that stopped because they could not read a log.
+        checksum/pod-log-namespaces: {{ join "," (include "incident-provider.podLogNamespaces" . | fromJson).bind | sha256sum }}
     spec:
       serviceAccountName: {{ include "incident-provider.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}
