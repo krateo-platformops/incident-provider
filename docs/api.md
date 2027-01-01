@@ -129,6 +129,26 @@ It is absent until a script hits the bound.
 It is read only while `Open` or `Verifying`, and is absent while the Alert has
 always been found.
 
+### The feedback of a CheckNoVerdict request
+
+When a script's first run in an analysis ends with another exit code than `0` or `1`, the controller sets `spec.reanalysis` with
+`cause: CheckNoVerdict` and one line of feedback:
+
+`verify: exit 70 (reason: pod-logs-not-allowed): the first run gave no verdict (0 or 1), so the script can never give one; ...`
+
+It begins with the script (`precondition` or `verify`) and its exit code. The code in brackets says why the controller ended the run with `70`.
+It is missing when the exit code is the script's own. A program reads the code; the words after it are for people and can change.
+
+| Code | Meaning |
+|---|---|
+| `check-not-prepared` | the check could not be prepared in its pod, so the script did not run |
+| `api-server-no-answer` | the API server did not answer before the script ran, so the script did not run |
+| `call-not-answered` | a `kubectl` call of the script got no answer from the cluster (a connection error, a refusal, a kind that is not served) |
+| `cluster-not-asked` | the script asked the cluster nothing |
+| `pod-logs-not-allowed` | the script may not read pods' logs in that namespace |
+
+A code keeps its meaning. New ones can be added, so a reader leaves out a code it does not know.
+
 ## The ApplyActionStale condition
 
 Whether this cluster serves the `apiVersion` and `resource` that

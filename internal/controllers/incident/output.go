@@ -28,6 +28,16 @@ var wrapperReasons = map[string]string{
 	"nologs":   "the script may not read pods' logs in that namespace",
 }
 
+// reasonCodes are the fixed codes of those sentences in the feedback of a CheckNoVerdict request, for the program that reads it
+// (docs/api.md lists them). Lower-case letters and hyphens only. A code is never changed or given another meaning.
+var reasonCodes = map[string]string{
+	wrapperReasons["setup"]:    "check-not-prepared",
+	wrapperReasons["noserver"]: "api-server-no-answer",
+	wrapperReasons["noanswer"]: "call-not-answered",
+	wrapperReasons["nocalls"]:  "cluster-not-asked",
+	wrapperReasons["nologs"]:   "pod-logs-not-allowed",
+}
+
 // wrapperPattern matches the sentences of wrapperReasons, which go with exit code wrapperExit.
 const wrapperPattern = `the check could not be prepared in its pod|the API server did not answer before the script ran|` +
 	`a kubectl call of the script got no answer from the cluster|the script asked the cluster nothing|` +

@@ -89,18 +89,30 @@ func TestNoVerdictFeedback(t *testing.T) {
 // and its exit code. Asked of the real sentences, with every reason, and of a request an earlier version stored.
 func TestTheWriterReadsTheFeedback(t *testing.T) {
 	writer := regexp.MustCompile(`(?m)^(precondition|verify): exit [0-9]{1,3}\b`)
-	whys := []string{""}
-	for _, why := range wrapperReasons {
-		whys = append(whys, why)
+	codes := map[string]string{"": "", // the script's own exit code: no reason
+		"the check could not be prepared in its pod":                  "check-not-prepared",
+		"the API server did not answer before the script ran":         "api-server-no-answer",
+		"a kubectl call of the script got no answer from the cluster": "call-not-answered",
+		"the script asked the cluster nothing":                        "cluster-not-asked",
+		"the script may not read pods' logs in that namespace":        "pod-logs-not-allowed",
+	}
+	for word, why := range wrapperReasons {
+		if codes[why] == "" {
+			t.Errorf("the reason %q (%q) has no code that the writer knows", word, why)
+		}
 	}
 	for _, s := range []v1alpha1.Script{v1alpha1.ScriptPrecondition, v1alpha1.ScriptVerify} {
-		for _, why := range whys {
+		for why, code := range codes {
 			f := noVerdictFeedback(firstNoVerdict{script: s, exit: wrapperExit, why: why})
 			if got := writer.FindAllString(f, -1); len(got) != 1 || got[0] != string(s)+": exit 70" {
 				t.Errorf("the writer finds %q in %q", got, f)
 			}
-			if !strings.Contains(f, why) {
-				t.Errorf("%q lacks the reason %q", f, why)
+			begin := string(s) + ": exit 70: the first run gave "
+			if code != "" {
+				begin = string(s) + ": exit 70 (reason: " + code + "): the first run gave "
+			}
+			if !strings.HasPrefix(f, begin) || !strings.Contains(f, why) {
+				t.Errorf("reason %q: got %q, want it to begin with %q", why, f, begin)
 			}
 		}
 		old := string(s) + " exited 2 on its first run, so it can never give a verdict (0 or 1): PLANTED"
