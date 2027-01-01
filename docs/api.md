@@ -113,7 +113,7 @@ run with a verdict.
 
 | Status | Reason | Meaning |
 |---|---|---|
-| `True` | `PreconditionNoVerdict` | the precondition gave no verdict for `noVerdictRuns` runs in a row or for `noVerdictFor`, so it no longer runs. The message has the run count and the last exit code, never what the run printed |
+| `True` | `PreconditionNoVerdict` | the precondition gave no verdict for `noVerdictRuns` runs in a row or for `noVerdictFor`, so it no longer runs. The message has the run count, the last exit code or that there was none, and the controller's own reason, never what the run printed |
 | `True` | `VerifyNoVerdict` | the same for verify, while `Verifying` |
 | `False` | `ChecksResumed` | the script it named is no longer current: the state changed, a human applied again, or a reanalysis replaced the scripts |
 

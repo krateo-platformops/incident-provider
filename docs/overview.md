@@ -88,9 +88,9 @@ ends it. When the streak reaches `noVerdictRuns` runs (6 by default) or lasts
 `noVerdictFor` (24 hours by default), the script stops and the incident gets
 `ChecksUnknown=True`, reason `PreconditionNoVerdict` (`Open`) or
 `VerifyNoVerdict` (`Verifying`), whose message carries the run count, the last
-exit code and the controller's own reason. What a check prints is stored nowhere:
-not in the incident, its conditions, an event, a log line or a request for a new
-analysis. Run the script to see it. The incident stays in its state:
+exit code (or that there was none) and the controller's own reason. The controller
+copies nothing of what a check prints: not into the incident, its conditions, an
+event, its own log or a request for a new analysis. Run the script to see it. The incident stays in its state:
 stuck is now visible, not silent. `spec.applied`, `spec.closed`,
 `spec.reanalysis` (new scripts) or an IncidentApply run that exits `0` moves
 it; the condition then turns `False`, reason `ChecksResumed`. An unknown

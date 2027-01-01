@@ -140,7 +140,7 @@ func syncChecksUnknown(inc *v1alpha1.Incident, now time.Time) {
 		Type:               v1alpha1.TypeChecksUnknown,
 		Status:             metav1.ConditionFalse,
 		Reason:             v1alpha1.ReasonChecksResumed,
-		Message:            "the script that gave no verdict is no longer current",
+		Message:            checksResumedMessage,
 		LastTransitionTime: metav1.NewTime(now).Rfc3339Copy(),
 	})
 }
@@ -487,9 +487,9 @@ func noVerdict(inc *v1alpha1.Incident, cfg Config, r result, now time.Time) []ch
 	last := "no exit code"
 	if r.exit != nil {
 		last = fmt.Sprintf("exit %d", *r.exit)
-		if r.why != "" {
-			last += ": " + r.why
-		}
+	}
+	if r.why != "" {
+		last += ": " + r.why
 	}
 	msg := checksUnknownMessage(fmt.Sprintf("%s gave no verdict in %d consecutive runs over %s, the last %s", r.script, nv.Runs, lasted, last))
 	inc.SetConditions(prv1.Condition{
