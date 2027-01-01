@@ -297,6 +297,8 @@ type plan struct {
 	// finished probe ran for, to record (AnnotationVerifyProbed).
 	probe, probing bool
 	probed         string
+	// scrubSpec means spec.reanalysis still holds text of a check run from an earlier version.
+	scrubSpec bool
 }
 
 func (p plan) String() string {
@@ -306,6 +308,9 @@ func (p plan) String() string {
 	}
 	if p.consumeApplied {
 		parts = append(parts, "spec.applied consumed")
+	}
+	if p.scrubSpec {
+		parts = append(parts, "check output to remove from spec.reanalysis")
 	}
 	if p.requestReanalysis {
 		parts = append(parts, "reanalysis to request")
@@ -378,6 +383,9 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 
 	now := e.now()
 	before := inc.Status.DeepCopy()
+	scrubStatus(inc)
+	// Asked of a copy: the object itself is changed in Update, after the status is persisted.
+	staleSpec := scrubSpec(inc.DeepCopy())
 	reasonTrusted, hold := false, false
 	if inc.Spec.Closed && inc.Status.State != v1alpha1.StateClosed && inc.GetAnnotations()[v1alpha1.AnnotationClosedReason] != "" {
 		// Only an annotated close needs the answer: without one, closedBy says user whatever the policy is.
@@ -406,7 +414,7 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 	if !hold {
 		changes, consumed = applySpec(inc, now, reasonTrusted)
 	}
-	e.plan = plan{changes: changes, consumeApplied: consumed}
+	e.plan = plan{changes: changes, consumeApplied: consumed, scrubSpec: staleSpec}
 	var policy policyIssue
 	if e.identity != nil && e.cfg.Tenancy.Tenant(inc.Namespace) && hasScripts(inc.Spec.ConfinedHowToFix) {
 		// Live (briefly cached): without the admission policy no tenant identity is made.
@@ -491,7 +499,7 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 	inc.SetConditions(prv1.Available())
 
 	if e.plan.dirty || len(e.plan.stale) > 0 || e.plan.due || e.plan.requestReanalysis ||
-		e.plan.noVerdict != nil || e.plan.probe || e.plan.probed != "" {
+		e.plan.noVerdict != nil || e.plan.probe || e.plan.probed != "" || e.plan.scrubSpec {
 		return reconciler.ExternalObservation{ResourceExists: true, ResourceUpToDate: false, Diff: e.plan.String()}, nil
 	}
 	return reconciler.ExternalObservation{ResourceExists: true, ResourceUpToDate: true}, nil
@@ -536,10 +544,13 @@ func (e *external) Update(ctx context.Context, mg resource.Managed) error {
 			e.log.Info(c.message, append([]any{"reason", c.reason}, c.kv...)...)
 		}
 	}
-	if e.plan.consumeApplied {
-		inc.Spec.Applied = false
+	if e.plan.consumeApplied || e.plan.scrubSpec {
+		if e.plan.consumeApplied {
+			inc.Spec.Applied = false
+		}
+		scrubSpec(inc)
 		if err := e.kube.Update(ctx, inc); err != nil {
-			return fmt.Errorf("cannot reset spec.applied: %w", err)
+			return fmt.Errorf("cannot write spec (applied, reanalysis feedback): %w", err)
 		}
 	}
 	for i := range e.plan.stale {

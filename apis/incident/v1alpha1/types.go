@@ -221,7 +221,7 @@ const (
 
 // TypeChecksUnknown is a condition on the current script. True: it gave no verdict (no exit 0 or
 // 1) in too many consecutive runs, or for too long, so it no longer runs; the message carries the
-// last exit code and output. Only spec.applied, spec.closed, spec.reanalysis or an apply run that
+// last exit code. Only spec.applied, spec.closed, spec.reanalysis or an apply run that
 // exits 0 moves such an incident. False: the script it named is no longer current. Absent while
 // no script has hit the bound.
 const TypeChecksUnknown prv1.ConditionType = "ChecksUnknown"
@@ -392,7 +392,7 @@ const (
 	ReanalysisCauseApplyActionStale ReanalysisCause = "ApplyActionStale"
 	// ReanalysisCauseCheckNoVerdict: the controller asked, because a check's first run in the
 	// current analysis exited with a code other than 0 or 1: the script can never give a verdict.
-	// The feedback carries the script, its exit code and its output. Once per analysis, at most
+	// The feedback carries the script and its exit code, never what it printed. Once per analysis, at most
 	// NoVerdictReanalysisBudget times per incident.
 	ReanalysisCauseCheckNoVerdict ReanalysisCause = "CheckNoVerdict"
 )
@@ -506,9 +506,9 @@ type LastCheck struct {
 	// the same result again leaves it unchanged; every apply run sets it.
 	Since metav1.Time `json:"since"`
 
-	// Output is what an unknown precondition or verify run printed (the end of its log, cut to 512
-	// bytes), or why it gave no exit code. It is set only for unknown results, from the run that
-	// started giving the result.
+	// Output never holds what the run printed: that is not stored. For an unknown precondition or
+	// verify result it says so, after the controller's own reason where there is no exit code. It is
+	// set only for unknown results, from the run that started giving the result.
 	// +kubebuilder:validation:MaxLength=512
 	// +optional
 	Output string `json:"output,omitempty"`

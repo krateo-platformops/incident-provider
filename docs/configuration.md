@@ -113,11 +113,11 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
   Subresources stay out because they read past the object: a node's, pod's or
   service's `proxy` reaches endpoints other than the apiserver. Nothing grants
   writes.
-- **What a check may print:** names, counts, states and times. The first bytes of
-  what an unknown run printed are kept in the Incident (`lastChecks.*.output`,
-  at most 512 bytes, and the start of it in the condition `ChecksUnknown`) and, after a
-  first run without a verdict, in the request for a new analysis. Everybody who
-  may read the Incident reads them. A pod's log can hold anything the program
+- **What a check may print:** names, counts, states and times. What it prints
+  is stored nowhere: the Incident, its conditions and the request for a new
+  analysis hold the exit code and a reason in the controller's own words. It is
+  in the check pod's own log until the controller deletes the pod, and a log
+  collector may copy it from there. A pod's log can hold anything the program
   wrote: personal data, addresses, a password or a token. So a script reads a log to
   decide and never prints lines of it: `kubectl logs ... | grep -c <pattern>`
   or `grep -q`, not `kubectl logs ... | tail`. The same goes for ConfigMaps and

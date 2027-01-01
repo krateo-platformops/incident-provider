@@ -36,7 +36,7 @@ func TestNoVerdictOnFirstRun(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := noVerdictOnFirstRun(result{script: v1alpha1.ScriptVerify, exit: c.exit, output: "x"}, c.first)
+			got := noVerdictOnFirstRun(result{script: v1alpha1.ScriptVerify, exit: c.exit}, c.first)
 			if (got != nil) != c.want {
 				t.Errorf("got %+v, want a request %t", got, c.want)
 			}
@@ -77,14 +77,10 @@ func TestNoVerdictReanalysisDue(t *testing.T) {
 }
 
 func TestNoVerdictFeedback(t *testing.T) {
-	got := noVerdictFeedback(firstNoVerdict{script: v1alpha1.ScriptVerify, exit: 2, output: jqScopingStderr + "\n"})
-	want := "verify exited 2 on its first run, so it can never give a verdict (0 or 1): " + jqScopingStderr
+	got := noVerdictFeedback(firstNoVerdict{script: v1alpha1.ScriptVerify, exit: 2})
+	want := "verify exited 2 on its first run, so it can never give a verdict (0 or 1); " + outputNotStored
 	if got != want {
 		t.Errorf("feedback\n got %q\nwant %q", got, want)
-	}
-	long := noVerdictFeedback(firstNoVerdict{script: v1alpha1.ScriptPrecondition, exit: 2, output: strings.Repeat("é", 3000)})
-	if len(long) > maxFeedback {
-		t.Errorf("feedback is %d bytes, over the field's %d", len(long), maxFeedback)
 	}
 }
 
@@ -113,7 +109,7 @@ func requestOf(t *testing.T, patches []map[string]any) map[string]any {
 	return nil
 }
 
-// A precondition whose first run exits 2 is sent back at once, with its output, and no further
+// A precondition whose first run exits 2 is sent back at once, without its output, and no further
 // check or probe of that analysis starts.
 func TestAFirstRunWithoutAVerdictRequestsAReanalysis(t *testing.T) {
 	inc := newIncident(v1alpha1.StateOpen, withFirstPass())
@@ -137,7 +133,7 @@ func TestAFirstRunWithoutAVerdictRequestsAReanalysis(t *testing.T) {
 		t.Errorf("cause %v", req["cause"])
 	}
 	if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "precondition exited 2 on its first run") ||
-		!strings.Contains(fb, "doesn't have a resource type") {
+		strings.Contains(fb, "doesn't have a resource type") {
 		t.Errorf("feedback %q", fb)
 	}
 	ann, _ := (*patches)[len(*patches)-1]["metadata"].(map[string]any)["annotations"].(map[string]any)
@@ -217,7 +213,7 @@ func TestTheFirstPassStartsTheVerifyProbe(t *testing.T) {
 	}
 }
 
-// A finished probe is recorded and deleted. Its exit 2 is sent back with verify's output, as for
+// A finished probe is recorded and deleted. Its exit 2 is sent back without verify's output, as for
 // the live cluster's jq-scoping verify; its exit 0 or 1 only records it, and never moves the state.
 func TestAFinishedProbe(t *testing.T) {
 	cases := []struct {
@@ -270,7 +266,7 @@ func TestAFinishedProbe(t *testing.T) {
 				t.Fatalf("request %v, want one %t", req, c.request)
 			}
 			if c.request {
-				if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "verify exited 2 on its first run") || !strings.Contains(fb, jqScopingStderr) {
+				if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "verify exited 2 on its first run") || strings.Contains(fb, jqScopingStderr) {
 					t.Errorf("feedback %q", fb)
 				}
 			}

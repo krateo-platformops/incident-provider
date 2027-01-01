@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -41,7 +42,7 @@ func CacheByObject() map[client.Object]cache.ByObject {
 
 // SetupClosed adds the controller of Closed incidents. It watches their METADATA only, through a
 // cache of its own (the manager's cache holds one configuration per kind, and the Incident entry
-// excludes Closed). It does the two things a Closed incident still needs:
+// excludes Closed). Besides removing stored check output once (scrub), it does the two things a Closed incident still needs:
 //   - deletion: it removes the check pods and ConfigMaps left for the incident, then provider-
 //     runtime's finalizer, so a Closed incident deleted by a person or by retention goes away;
 //   - retention: it reads the one incident past any cache (status.resolution.at is not metadata)
@@ -92,6 +93,8 @@ type closedReconciler struct {
 	cfg    Config
 	log    logging.Logger
 	now    func() time.Time
+	// scrubbed holds the UIDs already cleared of stored check output.
+	scrubbed sync.Map
 }
 
 func (r *closedReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
@@ -103,7 +106,8 @@ func (r *closedReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 	if !m.GetDeletionTimestamp().IsZero() {
 		return reconcile.Result{}, r.finalize(ctx, m)
 	}
-	if r.cfg.Retention <= 0 {
+	_, cleaned := r.scrubbed.Load(m.UID)
+	if cleaned && r.cfg.Retention <= 0 {
 		return reconcile.Result{}, nil
 	}
 	inc := &v1alpha1.Incident{}
@@ -114,7 +118,33 @@ func (r *closedReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 		// Recreated, or not Closed after all: the Incident controller owns it.
 		return reconcile.Result{}, nil
 	}
+	if !cleaned {
+		if err := r.scrub(ctx, inc); err != nil {
+			return reconcile.Result{}, err
+		}
+		r.scrubbed.Store(m.UID, true)
+	}
+	if r.cfg.Retention <= 0 {
+		return reconcile.Result{}, nil
+	}
 	return retain(ctx, r.kube, inc, r.cfg, r.now(), r.log)
+}
+
+// scrub removes from a Closed incident what an earlier version copied from a check's output. The
+// Incident controller no longer sees it, so it is done here, once per incident and controller start.
+func (r *closedReconciler) scrub(ctx context.Context, inc *v1alpha1.Incident) error {
+	if scrubStatus(inc) {
+		if err := r.kube.Status().Update(ctx, inc); err != nil {
+			return fmt.Errorf("cannot remove check output from the status: %w", err)
+		}
+	}
+	// After the status write, which replaced inc by what the server holds.
+	if scrubSpec(inc) {
+		if err := r.kube.Update(ctx, inc); err != nil {
+			return fmt.Errorf("cannot remove check output from spec.reanalysis: %w", err)
+		}
+	}
+	return nil
 }
 
 // isRuntimeFinalizer reports whether f is a finalizer provider-runtime owns, under either of the

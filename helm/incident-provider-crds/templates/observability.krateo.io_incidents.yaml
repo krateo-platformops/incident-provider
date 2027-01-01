@@ -388,9 +388,9 @@ spec:
                         type: object
                       output:
                         description: |-
-                          Output is what an unknown precondition or verify run printed (the end of its log, cut to 512
-                          bytes), or why it gave no exit code. It is set only for unknown results, from the run that
-                          started giving the result.
+                          Output never holds what the run printed: that is not stored. For an unknown precondition or
+                          verify result it says so, after the controller's own reason where there is no exit code. It is
+                          set only for unknown results, from the run that started giving the result.
                         maxLength: 512
                         type: string
                       since:
@@ -442,9 +442,9 @@ spec:
                         type: object
                       output:
                         description: |-
-                          Output is what an unknown precondition or verify run printed (the end of its log, cut to 512
-                          bytes), or why it gave no exit code. It is set only for unknown results, from the run that
-                          started giving the result.
+                          Output never holds what the run printed: that is not stored. For an unknown precondition or
+                          verify result it says so, after the controller's own reason where there is no exit code. It is
+                          set only for unknown results, from the run that started giving the result.
                         maxLength: 512
                         type: string
                       since:
@@ -496,9 +496,9 @@ spec:
                         type: object
                       output:
                         description: |-
-                          Output is what an unknown precondition or verify run printed (the end of its log, cut to 512
-                          bytes), or why it gave no exit code. It is set only for unknown results, from the run that
-                          started giving the result.
+                          Output never holds what the run printed: that is not stored. For an unknown precondition or
+                          verify result it says so, after the controller's own reason where there is no exit code. It is
+                          set only for unknown results, from the run that started giving the result.
                         maxLength: 512
                         type: string
                       since:

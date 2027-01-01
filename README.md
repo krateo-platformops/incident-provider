@@ -48,9 +48,9 @@ check pods' RBAC and network policy: [configuration](docs/configuration.md).
 
 ## What a check script may print
 
-Names, counts, states and times. When a check gives no verdict, the first bytes
-of what it printed are kept in the Incident and can be sent along with the
-request for a new analysis. A check may read pods' logs, and a log can hold
+Names, counts, states and times. What a check prints is not stored in the
+Incident, but it is in the check pod's log while the pod exists, and a log
+collector may copy it. A check may read pods' logs, and a log can hold
 personal data or a password: a script counts or matches lines
 (`grep -c`, `grep -q`) and never prints them. More in
 [configuration](docs/configuration.md#what-the-check-pods-can-do).

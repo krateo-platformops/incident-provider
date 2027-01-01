@@ -3,7 +3,7 @@
 # incident-provider-check:e2e): a tenant incident's checks are confined to its own namespace by the
 # credentials of their service account, and the test can see a leak when there is one.
 #
-#   tenant-a incident (spec.confinedHowToFix)  reads its ConfigMap; is refused tenant-b's ConfigMap,
+#   tenant-a incident (spec.confinedHowToFix)  reads its ConfigMap (seen in the pod's log); is refused tenant-b's ConfigMap,
 #                                              a cluster-scoped list, and its own Secret
 #   PLANTED CONTROL, platform incident         the same read of tenant-b's ConfigMap under the platform
 #                                              check identity MUST succeed: if it does not, the test cannot
@@ -88,6 +88,8 @@ spec:
       probe nodes kubectl get nodes
       probe clusterrolebindings kubectl get clusterrolebindings
       probe own-secret kubectl get secret canary-secret -n tenant-a -o name
+      echo probe-end
+      sleep 10
       exit 42
 ---
 apiVersion: observability.krateo.io/v1alpha1
@@ -116,17 +118,37 @@ control_script="$probe_fn
 probe other-namespace-configmap kubectl get cm canary -n tenant-b -o name
 probe nodes kubectl get nodes
 probe clusterrolebindings kubectl get clusterrolebindings
+echo probe-end
+sleep 10
 exit 42"
 need kubectl -n "$PLATFORM_NS" patch incident control --subresource=status --type=merge \
   -p "$(jq -nc --arg s "$control_script" '{status:{state:"Open",howToFix:{precondition:$s}}}')"
 
-output_of() { kubectl -n "$1" get incident "$2" -o jsonpath='{.status.lastChecks.precondition.output}'; }
-has_output() { [ -n "$(output_of "$1" "$2")" ]; }
-until_ok 240 "tenant-a's check output" has_output tenant-a confined-a
-until_ok 240 "the platform control's check output" has_output "$PLATFORM_NS" control
+# What a check prints is stored nowhere, so it is read from the check pod's log while the pod lives: each script below prints
+# a last line "probe-end" and then waits, long enough to be followed.
+recorded() { [ -n "$(kubectl -n "$1" get incident "$2" -o jsonpath='{.status.lastChecks.precondition.since}')" ]; }
+log_of() { # log_of <namespace> <incident>: the whole log of one run
+  local uid p o end=$((SECONDS + 240))
+  uid="$(kubectl -n "$1" get incident "$2" -o jsonpath='{.metadata.uid}')"
+  while [ "$SECONDS" -lt "$end" ]; do
+    for p in $(kubectl -n "$CHECKS_NS" get pods -l "observability.krateo.io/incident-uid=$uid" -o name 2>/dev/null); do
+      o="$(kubectl -n "$CHECKS_NS" logs -f "$p" 2>/dev/null)"
+      case "$o" in *probe-end*) printf '%s\n' "$o"; return 0;; esac
+    done
+    sleep 1
+  done
+  return 1
+}
+logs="$(mktemp -d)"
+log_of tenant-a confined-a >"$logs/tenant" & tenant_pid=$!
+log_of "$PLATFORM_NS" control >"$logs/control" & control_pid=$!
+wait "$tenant_pid" || fail "no log of tenant-a's check"
+wait "$control_pid" || fail "no log of the platform control's check"
+until_ok 240 "tenant-a's check result" recorded tenant-a confined-a
+until_ok 240 "the platform control's check result" recorded "$PLATFORM_NS" control
 
-tenant_out="$(output_of tenant-a confined-a)"
-control_out="$(output_of "$PLATFORM_NS" control)"
+tenant_out="$(cat "$logs/tenant")"
+control_out="$(cat "$logs/control")"
 echo "== tenant-a incident, confined identity (verbatim)"; echo "$tenant_out"
 echo "== PLANTED CONTROL, platform check identity (verbatim)"; echo "$control_out"
 
@@ -145,6 +167,16 @@ assert_line "$tenant_out" '^own-secret rc=[1-9][0-9]* forbidden=1$' "tenant-a ge
 assert_line "$control_out" '^other-namespace-configmap rc=0 forbidden=0$' "CONTROL: the platform identity reads tenant-b's ConfigMap (the test can see a leak)"
 assert_line "$control_out" '^nodes rc=0 forbidden=0$' "CONTROL: the platform identity lists nodes"
 assert_line "$control_out" '^clusterrolebindings rc=0 forbidden=0$' "CONTROL: the platform identity lists clusterrolebindings"
+
+echo "== what the checks printed is nowhere but in their own logs"
+# The lines are in the logs read above (the control for the search below); the scripts themselves hold no "rc=0 forbidden".
+printed='(own|other|other-namespace)-configmap rc=[0-9]|nodes rc=[0-9]'
+grep -Eq "$printed" "$logs/tenant" || fail "CONTROL: the search does not find the lines in the check's own log"
+for what in "kubectl get incidents -A -o yaml" "kubectl get events -A -o yaml" "kubectl logs -n $PLATFORM_NS deploy/incident-provider"; do
+  found="$($what 2>&1)" || fail "cannot read: $what"
+  if printf '%s\n' "$found" | grep -Eq "$printed"; then fail "what a check printed is in: $what"; fi
+done
+echo "PASS: nothing a check printed is in an Incident, an Event or the controller's log"
 
 echo "== the identity the controller made for tenant-a"
 sa=incident-check-ns-tenant-a
@@ -212,7 +244,7 @@ sleep 20
 uid="$(kubectl -n tenant-b get incident legacy-b -o jsonpath='{.metadata.uid}')"
 pods="$(kubectl -n "$CHECKS_NS" get pods -l "observability.krateo.io/incident-uid=$uid" -o name)"
 [ -z "$pods" ] || fail "the refused incident has pods: $pods"
-[ -z "$(output_of tenant-b legacy-b)" ] || fail "the refused incident recorded output"
+! recorded tenant-b legacy-b || fail "the refused incident recorded a result"
 if kubectl -n "$CHECKS_NS" get serviceaccount incident-check-ns-tenant-b >/dev/null 2>&1; then fail "the refused incident got an identity"; fi
 echo "PASS: ScriptsRefused=True, no pod, no output, no identity for tenant-b"
 
@@ -271,13 +303,13 @@ uid_d="$(kubectl -n tenant-d get incident confined-d -o jsonpath='{.metadata.uid
 [ -z "$(kubectl -n "$CHECKS_NS" get pods -l "observability.krateo.io/incident-uid=$uid_d" -o name)" ] || fail "a tenant check ran without the admission policy binding"
 if kubectl -n "$CHECKS_NS" get serviceaccount incident-check-ns-tenant-d >/dev/null 2>&1; then fail "a tenant identity was made without the admission policy binding"; fi
 if kubectl -n tenant-d get rolebinding incident-check >/dev/null 2>&1; then fail "a tenant RoleBinding was made without the admission policy binding"; fi
-[ -z "$(output_of tenant-d confined-d)" ] || fail "output recorded without the admission policy binding"
+! recorded tenant-d confined-d || fail "a result recorded without the admission policy binding"
 kubectl get events -n tenant-d --field-selector involvedObject.name=confined-d -o jsonpath='{range .items[*]}{.reason}: {.message}{"\n"}{end}' | grep -q ScriptsRefused || fail "no Event says why"
 echo "PASS: the policy binding is gone: AdmissionPolicyMissing, no pod, no identity, no RoleBinding, an Event"
 need kubectl create -f /tmp/policy-binding.json
 lifted() { [ "$(kubectl -n tenant-d get incident confined-d -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].status}')" = False ]; }
 until_ok 120 "the refusal to lift once the binding is back" lifted
-until_ok 240 "tenant-d's check output once the binding is back" has_output tenant-d confined-d
+until_ok 240 "tenant-d's check result once the binding is back" recorded tenant-d confined-d
 echo "PASS: the binding is back: the refusal lifted and tenant-d's check ran"
 
 echo "== an edited admission policy is as bad as a missing one"
@@ -314,7 +346,7 @@ need kubectl patch validatingadmissionpolicy "$policy" --type=json \
   -p "$(jq -nc --arg e "$orig_expr" '[{op:"replace",path:"/spec/validations/0/expression",value:$e}]')"
 lifted_e() { [ "$(kubectl -n tenant-e get incident confined-e -o jsonpath='{.status.conditions[?(@.type=="ScriptsRefused")].status}')" = False ]; }
 until_ok 120 "the refusal to lift once the policy is put back" lifted_e
-until_ok 240 "tenant-e's check output once the policy is put back" has_output tenant-e confined-e
+until_ok 240 "tenant-e's check result once the policy is put back" recorded tenant-e confined-e
 echo "PASS: the policy is back: the refusal lifted and tenant-e's check ran"
 
 echo "== the output of a tenant apply goes to the records namespace, and the tenant sees none of it"
