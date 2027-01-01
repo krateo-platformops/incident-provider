@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    uses: krateo-platformops/.github/.github/workflows/component-image-build.yaml@e9744010ee91fc48fd86c6edac9334648629186a # main 2026-11-23
+    uses: krateo-platformops/.github/.github/workflows/component-image-build.yaml@b9d0853c53b2d2f1ceaa2c90dea26060356dbe62 # main 2026-11-23
     permissions:
       contents: read
       packages: write
