@@ -23,6 +23,9 @@ metadata:
   labels:
     {{- include "incident-provider.labels" . | nindent 4 }}
 {{- range .Values.checks.clusterRoles }}
+{{- if has . (list "view" "edit" "admin" "cluster-admin") }}
+{{- fail (printf "checks.clusterRoles names %s. The check service account is not given one of Kubernetes' own roles: they grow with every role a cluster adds to them, so what a check may read would change without this chart. Take %s out of checks.clusterRoles: incident-provider-check-reader already reads every resource but Secrets, and pods' logs. If a check needs more, write a cluster role of your own with those rules and name that one." . .) }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

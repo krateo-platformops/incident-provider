@@ -20,3 +20,29 @@ tests:
     asserts:
       - isKind: {of: ClusterRoleBinding}
       - equal: {path: roleRef.name, value: my-reader}
+  - it: refuses view, and says what to do
+    set:
+      checks.clusterRoles: [my-reader, view]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks.clusterRoles names view\. .*Take view out of checks.clusterRoles'}
+  - it: refuses edit, and says what to do
+    set:
+      checks.clusterRoles: [my-reader, edit]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks.clusterRoles names edit\. .*Take edit out of checks.clusterRoles'}
+  - it: refuses admin, and says what to do
+    set:
+      checks.clusterRoles: [my-reader, admin]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks.clusterRoles names admin\. .*Take admin out of checks.clusterRoles'}
+  - it: refuses cluster-admin, and says what to do
+    set:
+      checks.clusterRoles: [my-reader, cluster-admin]
+    asserts:
+      - failedTemplate: {errorPattern: 'checks.clusterRoles names cluster-admin\. .*Take cluster-admin out of checks.clusterRoles'}
+  - it: a role of your own whose name contains one of them is not refused
+    set:
+      checks.clusterRoles: [view-extra]
+    documentSelector: {path: metadata.name, value: incident-provider-check-view-extra}
+    asserts:
+      - equal: {path: roleRef.name, value: view-extra}

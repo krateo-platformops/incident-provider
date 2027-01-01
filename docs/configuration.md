@@ -85,7 +85,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `checks.createNamespace`, `checks.namespacePodSecurity` | `true`, `restricted` | create it, with `pod-security.kubernetes.io/enforce: restricted` (and `enforce-version: latest`); empty `checks.namespacePodSecurity` writes no pod-security label, for a platform that labels every namespace itself (a vCluster with `policies.podSecurityStandard` does, and two writers of one label are redeployed over and over) |
 | `checks.timeoutSeconds` | `60` | the check deadline |
 | `checks.serviceAccount` | `incident-check` | the check pods' identity |
-| `checks.clusterRoles` | `[]` | more cluster roles bound to it besides `incident-provider-check-reader` |
+| `checks.clusterRoles` | `[]` | more cluster roles bound to it besides `incident-provider-check-reader`; `view`, `edit`, `admin` and `cluster-admin` are refused when the chart renders |
 | `checks.readerRefresh` | `5m` | how often the controller rewrites `incident-provider-check-reader` from discovery |
 | `checks.image.*` | `ghcr.io/krateo-platformops/incident-provider-check`, appVersion | bash, kubectl and jq |
 | `checks.platformNamespaces` | the release namespace | namespaces whose incidents run under the platform identity; everything else is a tenant. Only alert-provider's home namespace until alert-provider has the same list |

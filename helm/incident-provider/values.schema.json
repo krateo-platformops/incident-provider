@@ -109,7 +109,7 @@
         "serviceAccount": { "type": "string", "minLength": 1 },
         "clusterRoles": {
           "type": "array",
-          "description": "More cluster roles for the check service account, by name. None by default.",
+          "description": "More cluster roles for the check service account, by name. None by default. view, edit, admin and cluster-admin are refused.",
           "items": { "type": "string" }
         },
         "readerRefresh": {

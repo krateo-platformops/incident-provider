@@ -115,8 +115,8 @@ checks:
   serviceAccount: incident-check
   # More cluster roles for the check service account, by name. None by default: incident-provider-check-reader
   # already reads every resource but Secrets, and pods' logs. Whatever a role named here may read, every check of a
-  # platform incident may read and print. Kubernetes' own roles (view, edit, admin) grow with every aggregated role a cluster
-  # installs, so name a role of your own instead.
+  # platform incident may read and print. Kubernetes' own roles (view, edit, admin, cluster-admin) are refused: they grow with
+  # every role a cluster adds to them. Name a role of your own instead.
   clusterRoles: []
   # How often the controller rewrites the incident-provider-check-reader ClusterRole from
   # discovery: get, list and watch on every resource the API server serves except Secrets and
