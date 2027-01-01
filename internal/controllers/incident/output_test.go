@@ -77,11 +77,42 @@ func TestChecksUnknownNamesTheReasonWithoutAnExitCode(t *testing.T) {
 		inc := newIncident(v1alpha1.StateOpen)
 		record(inc, c, result{script: v1alpha1.ScriptPrecondition, why: why, at: t0}, t0.Add(time.Second))
 		m := inc.GetCondition(v1alpha1.TypeChecksUnknown).Message
-		if !strings.Contains(m, "the last no exit code: "+why+"; "+outputNotStored) {
+		if !strings.Contains(m, "the last no exit code; "+why+"; "+outputNotStored) {
 			t.Errorf("the message %q lacks the reason %q", m, why)
 		}
 		if scrubStatus(inc) {
 			t.Errorf("the controller's own message was changed to %q", inc.GetCondition(v1alpha1.TypeChecksUnknown).Message)
+		}
+	}
+}
+
+// The reason never follows the exit code after a colon: programs that read the message cut off what comes after one. A reason an earlier
+// version stored that way is kept, after a semicolon.
+func TestChecksUnknownReasonIsNotReadAsOutput(t *testing.T) {
+	c := cfg
+	c.NoVerdictRuns = 1
+	for _, tc := range []struct {
+		exit *int32
+		last string
+		why  string
+	}{
+		{exit(wrapperExit), "the last exit 70", ""},
+		{exit(wrapperExit), "the last exit 70", wrapperReasons["noanswer"]},
+		{nil, "the last no exit code", ""},
+		{nil, "the last no exit code", "the check was stopped at its 20s deadline"},
+	} {
+		inc := newIncident(v1alpha1.StateOpen)
+		record(inc, c, result{script: v1alpha1.ScriptPrecondition, exit: tc.exit, why: tc.why, at: t0}, t0.Add(time.Second))
+		m := inc.GetCondition(v1alpha1.TypeChecksUnknown).Message
+		if !strings.Contains(m, tc.last+"; ") || strings.Contains(m, tc.last+": ") || !strings.Contains(m, tc.why) {
+			t.Errorf("exit %q, reason %q: got the message %q", tc.last, tc.why, m)
+		}
+		if tc.why == "" {
+			continue
+		}
+		old := strings.Replace(m, tc.last+"; ", tc.last+": ", 1)
+		if got := cleanMessage(old, metav1.ConditionTrue); old == m || got != m {
+			t.Errorf("the stored message %q became %q, want %q", old, got, m)
 		}
 	}
 }

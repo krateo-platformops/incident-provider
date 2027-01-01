@@ -43,7 +43,11 @@ var (
 
 	// storedMessage splits a ChecksUnknown message into what the controller said and what may follow it. Every
 	// release that wrote one (0.8.0 to 0.22.1) used these words.
-	storedMessage = regexp.MustCompile(`(?s)^(` + unknownMessageHead + `|\S+ gave no verdict in [0-9]+ consecutive runs over \S+, the last (?:exit [0-9]+(?:: (?:` + wrapperPattern + `))?|no exit code(?:: (?:` + noExitPattern + `))?)).*$`)
+	storedMessage = regexp.MustCompile(`(?s)^(` + unknownMessageHead + `|\S+ gave no verdict in [0-9]+ consecutive runs over \S+, the last (?:exit [0-9]+(?:[:;] (?:` + wrapperPattern + `))?|no exit code(?:[:;] (?:` + noExitPattern + `))?)).*$`)
+
+	// oldReasonMark is how those releases went on after the exit code. Programs that read the message take all that follows it for a
+	// run's output and cut it off, so the controller's own reason comes after a semicolon.
+	oldReasonMark = regexp.MustCompile(`, the last (exit [0-9]+|no exit code): `)
 
 	// storedFeedback does the same for the feedback of a CheckNoVerdict request (0.17.0 to 0.22.1).
 	storedFeedback = regexp.MustCompile(`(?s)^(` + unknownFeedbackHead + `|(?:precondition|verify) exited [0-9]+ on its first run, so it can never give a verdict \(0 or 1\)(?:: (?:` + wrapperPattern + `))?).*$`)
@@ -93,7 +97,7 @@ func cleanMessage(m string, st metav1.ConditionStatus) string {
 		return checksResumedMessage
 	}
 	if p := storedMessage.FindStringSubmatch(m); p != nil {
-		return checksUnknownMessage(p[1])
+		return checksUnknownMessage(oldReasonMark.ReplaceAllString(p[1], ", the last $1; "))
 	}
 	return checksUnknownMessage(unknownMessageHead)
 }

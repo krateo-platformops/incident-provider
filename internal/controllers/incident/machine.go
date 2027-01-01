@@ -489,7 +489,7 @@ func noVerdict(inc *v1alpha1.Incident, cfg Config, r result, now time.Time) []ch
 		last = fmt.Sprintf("exit %d", *r.exit)
 	}
 	if r.why != "" {
-		last += ": " + r.why
+		last += "; " + r.why // never ": ", see oldReasonMark
 	}
 	msg := checksUnknownMessage(fmt.Sprintf("%s gave no verdict in %d consecutive runs over %s, the last %s", r.script, nv.Runs, lasted, last))
 	inc.SetConditions(prv1.Condition{
