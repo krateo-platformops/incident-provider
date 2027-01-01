@@ -2,6 +2,7 @@ package incident
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/krateo-platformops/provider-runtime/pkg/logging"
@@ -184,5 +186,55 @@ func TestRuntimeFinalizerNames(t *testing.T) {
 	}
 	if isRuntimeFinalizer("example.com/other") {
 		t.Error("another controller's finalizer recognised as the runtime's")
+	}
+}
+
+// An incident whose stored output cannot be removed still goes once its retention is over, and one that is gone leaves nothing behind.
+func TestClosedScrubAndRetention(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ago  time.Duration
+		gone bool
+	}{
+		{"past its retention", 31 * 24 * time.Hour, true},
+		{"within it", time.Hour, false},
+	} {
+		r, kube, inc, _ := closedFixtureWith(t, tc.ago, false)
+		if err := kube.Get(context.Background(), client.ObjectKeyFromObject(inc), inc); err != nil {
+			t.Fatal(err)
+		}
+		inc.Status.LastChecks = &v1alpha1.LastChecks{Verify: &v1alpha1.LastCheck{Exit: exit(2), Since: inc.Status.Resolution.At, Output: "PLANTED"}}
+		if err := kube.Status().Update(context.Background(), inc); err != nil {
+			t.Fatal(err)
+		}
+		r.kube = interceptor.NewClient(kube.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+			return errors.New("refused")
+		}})
+		if _, err := r.Reconcile(context.Background(), reqOf(inc)); err == nil {
+			t.Errorf("%s: the refused write is not reported", tc.name)
+		}
+		err := kube.Get(context.Background(), client.ObjectKeyFromObject(inc), &v1alpha1.Incident{})
+		if apierrors.IsNotFound(err) != tc.gone {
+			t.Errorf("%s: gone %t (%v), want %t", tc.name, apierrors.IsNotFound(err), err, tc.gone)
+		}
+	}
+
+	r, kube, inc, _ := closedFixtureWith(t, time.Hour, false)
+	held := func() (n int) {
+		r.scrubbed.Range(func(any, any) bool { n++; return true })
+		return n
+	}
+	for i, want := range []int{1, 0} {
+		if _, err := r.Reconcile(context.Background(), reqOf(inc)); err != nil {
+			t.Fatal(err)
+		}
+		if held() != want {
+			t.Errorf("pass %d: %d incidents remembered, want %d", i, held(), want)
+		}
+		if i == 0 {
+			if err := kube.Delete(context.Background(), inc); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

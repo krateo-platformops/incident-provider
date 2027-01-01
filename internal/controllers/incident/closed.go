@@ -3,6 +3,7 @@ package incident
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -93,7 +94,7 @@ type closedReconciler struct {
 	cfg    Config
 	log    logging.Logger
 	now    func() time.Time
-	// scrubbed holds the UIDs already cleared of stored check output.
+	// scrubbed holds, by name, the UIDs already cleared of stored check output. An incident that is gone leaves it.
 	scrubbed sync.Map
 }
 
@@ -101,12 +102,16 @@ func (r *closedReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 	m := &metav1.PartialObjectMetadata{}
 	m.SetGroupVersionKind(v1alpha1.IncidentGroupVersionKind)
 	if err := r.cache.Get(ctx, req.NamespacedName, m); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.scrubbed.Delete(req.NamespacedName)
+		}
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
 	if !m.GetDeletionTimestamp().IsZero() {
 		return reconcile.Result{}, r.finalize(ctx, m)
 	}
-	_, cleaned := r.scrubbed.Load(m.UID)
+	uid, _ := r.scrubbed.Load(req.NamespacedName)
+	cleaned := uid == m.UID
 	if cleaned && r.cfg.Retention <= 0 {
 		return reconcile.Result{}, nil
 	}
@@ -120,9 +125,11 @@ func (r *closedReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 	}
 	if !cleaned {
 		if err := r.scrub(ctx, inc); err != nil {
-			return reconcile.Result{}, err
+			// An incident past its retention goes all the same.
+			_, gone := retain(ctx, r.kube, inc, r.cfg, r.now(), r.log)
+			return reconcile.Result{}, errors.Join(err, gone)
 		}
-		r.scrubbed.Store(m.UID, true)
+		r.scrubbed.Store(req.NamespacedName, m.UID)
 	}
 	if r.cfg.Retention <= 0 {
 		return reconcile.Result{}, nil

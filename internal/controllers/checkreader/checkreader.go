@@ -1,7 +1,7 @@
 // Package checkreader keeps the check pods' read access current. The rules of one ClusterRole,
 // bound to the check service account, grant get, list and watch on every resource the API server
-// serves except Secrets, and get on a pod's log, rewritten from discovery so a resource installed
-// later is readable too.
+// serves except Secrets and subresources, rewritten from discovery so a resource installed later is
+// readable too. The tenant role also gets a pod's log.
 package checkreader
 
 import (

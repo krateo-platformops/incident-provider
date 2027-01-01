@@ -7,6 +7,7 @@
 #   a check in a bound namespace    reads the log: its exit code is the verdict
 #   a check in another namespace    unknown, with the sentence that names the reason, whatever the script made of the refusal
 #   a namespace named but missing   the upgrade is refused before anything changes
+#   a check that stopped            runs again by itself when the list changes: without the right it stops again, with it it gives its result
 #   PLANTED CONTROL                 a cluster-wide right to read logs: the same check MUST then give a verdict, or this test cannot
 #                                   tell a right that is missing from one that is there
 # OLD_CHART (optional): a directory with an earlier chart, installed first with the same values, so that the first step is an update.
@@ -85,6 +86,11 @@ pass "where it may read the log, the script's own exit code 1 is the result"
 [ "$(field elsewhere exit)" = 70 ] || fail "the check that may not read the log gave exit $(field elsewhere exit)"
 case "$(field elsewhere output)" in "the script may not read pods' logs in that namespace; "*) pass "elsewhere it is unknown, and says why: $(field elsewhere output)";; *) fail "the reason is not said: $(field elsewhere output)";; esac
 
+unknown() { kubectl -n "$NS" get incident "$1" -o json | jq -r '.status.conditions[]? | select(.type=="ChecksUnknown") | "\(.status) \(.lastTransitionTime)"'; }
+stops() { case "$(unknown elsewhere)" in "True "*) [ "$(unknown elsewhere)" != "${1:-}" ];; *) false;; esac; } # stops [an earlier stop that doesn't count]
+until_ok 300 "the check that may not read the log to stop" stops
+stop1="$(unknown elsewhere)"; pass "after some runs without a verdict it stops ($stop1)"
+
 echo "== PLANTED CONTROL: a cluster-wide right to read logs"
 kubectl create clusterrolebinding e2e-planted-logs --clusterrole=incident-provider-check-logs --serviceaccount="$CHECKS_NS:incident-check" || fail "planting"
 expect "$PROBE" yes "CONTROL: the review sees a planted right"
@@ -97,6 +103,16 @@ echo "== the missing namespace exists later"
 kubectl create namespace "$LATE" || fail "namespace $LATE"; expect "$LATE" no "not before the next upgrade"
 roll new >"$work/out" 2>&1 || { cat "$work/out"; fail "the upgrade after $LATE exists"; }
 expect "$LATE" yes "bound by the next upgrade"; if grep -q "does not exist" "$work/out"; then fail "it is still called missing"; fi
+
+echo "== the stopped check: the list changed, so the controller started again"
+until_ok 300 "the stopped check to run again and to stop again" stops "$stop1"
+[ "$(field elsewhere exit)" = 70 ] || fail "CONTROL: without the right the check gave exit $(field elsewhere exit)"
+pass "CONTROL: $PROBE is still not in the list: the check ran again and stopped again ($(unknown elsewhere))"
+roll new --set "checks.podLogNamespaces={$NS,$HOME_NS,$LATE,$PROBE}" >"$work/out" 2>&1 || { cat "$work/out"; fail "naming $PROBE"; }
+expect "$PROBE" yes "named now"
+verdict() { [ "$(field elsewhere exit)" = 1 ]; }
+until_ok 300 "the stopped check to give its own result" verdict
+case "$(unknown elsewhere)" in "False "*) pass "the stopped check runs again by itself and gives its own result";; *) fail "ChecksUnknown is $(unknown elsewhere)";; esac
 
 echo "== a namespace that was named and does not exist"
 rev() { helm -n "$NS" status incident-provider -o json | jq -r '"\(.version) \(.info.status)"'; }

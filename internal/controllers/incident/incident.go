@@ -130,7 +130,7 @@ func Setup(mgr ctrl.Manager, o Options) error {
 		closedReason: NewClosedReasonGuard(mgr.GetAPIReader(), o.ClosedReasonPolicy, o.ClosedReasonPolicyHash, o.ClosedReasonBindingHash),
 		closedSettle: settle,
 		runs:         runs, alertReads: newLastRuns(), discovery: disc, targetReads: newTargetReads(), crds: crds, reader: mgr.GetAPIReader(),
-		log: log, rec: rec}, cfg, runs, settle, log, rec, o.Controller.Timeout)
+		log: log, rec: rec, started: sync.OnceValue(time.Now)}, cfg, runs, settle, log, rec, o.Controller.Timeout)
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(name).
@@ -244,6 +244,8 @@ type connector struct {
 	reader client.Reader
 	log    logging.Logger
 	rec    event.Recorder
+	// started is when this controller first looked at an incident: after it became the leader, not before.
+	started func() time.Time
 }
 
 func (c *connector) Connect(_ context.Context, mg resource.Managed) (reconciler.ExternalClient, error) {
@@ -268,6 +270,7 @@ func (c *connector) Connect(_ context.Context, mg resource.Managed) (reconciler.
 		log:          c.log.WithValues("incident", inc.Namespace+"/"+inc.Name),
 		rec:          c.rec,
 		now:          time.Now,
+		started:      c.started(),
 	}, nil
 }
 
@@ -350,6 +353,7 @@ type external struct {
 	log          logging.Logger
 	rec          event.Recorder
 	now          func() time.Time
+	started      time.Time
 	plan         plan
 }
 
@@ -429,6 +433,7 @@ func (e *external) Observe(ctx context.Context, mg resource.Managed) (reconciler
 		e.plan.changes = append(e.plan.changes, observeApplyAction(inc, e.readApplyTarget(ctx, inc, now), now)...)
 	}
 	e.plan.changes = append(e.plan.changes, observeBudget(inc, now)...)
+	retryLogs(inc, e.started, now)
 
 	sort.Slice(pods, func(i, j int) bool { return pods[i].CreationTimestamp.Before(&pods[j].CreationTimestamp) })
 	for i := range pods {

@@ -19,8 +19,7 @@ const whyNeverRan = "the check pod ended without a result of the script"
 // wrapperExit is the exit code wrapper.sh ends with when the run is unknown whatever the script returned.
 const wrapperExit = 70
 
-// wrapperReasons are the controller's words for the reasons wrapper.sh can give. A script can write the same file: the
-// worst it does is choose one of these sentences.
+// wrapperReasons are the controller's words for the reasons wrapper.sh can give.
 var wrapperReasons = map[string]string{
 	"setup":    "the check could not be prepared in its pod",
 	"noserver": "the API server did not answer before the script ran",
@@ -43,6 +42,10 @@ var (
 	// by an earlier version and may hold what a script printed.
 	ownOutput = regexp.MustCompile(`^(?:(?:` + noExitPattern + `|` + wrapperPattern + `); )?` + regexp.QuoteMeta(outputNotStored) + `$`)
 
+	// oldNoExit matches what earlier versions stored for a run without an exit code: their own reason and nothing else, because
+	// they kept a run's output only together with its exit code.
+	oldNoExit = regexp.MustCompile(`^(?:` + noExitPattern + `)$`)
+
 	// storedMessage splits a ChecksUnknown message into what the controller said and what may follow it. Every
 	// release that wrote one (0.8.0 to 0.22.1) used these words.
 	storedMessage = regexp.MustCompile(`(?s)^(` + unknownMessageHead + `|\S+ gave no verdict in [0-9]+ consecutive runs over \S+, the last (?:exit [0-9]+(?:[:;] (?:` + wrapperPattern + `))?|no exit code(?:[:;] (?:` + noExitPattern + `))?)).*$`)
@@ -51,19 +54,20 @@ var (
 	// run's output and cut it off, so the controller's own reason comes after a semicolon.
 	oldReasonMark = regexp.MustCompile(`, the last (exit [0-9]+|no exit code): `)
 
-	// storedFeedback does the same for the feedback of a CheckNoVerdict request (0.17.0 to 0.22.1).
-	storedFeedback = regexp.MustCompile(`(?s)^(` + unknownFeedbackHead + `|(?:precondition|verify) exited [0-9]+ on its first run, so it can never give a verdict \(0 or 1\)(?:: (?:` + wrapperPattern + `))?).*$`)
+	// storedFeedback is the feedback of a CheckNoVerdict request as 0.17.0 to 0.22.1 wrote it: one sentence, then a colon and what the
+	// run printed, if it printed anything.
+	storedFeedback = regexp.MustCompile(`(?s)^((precondition|verify) exited ([0-9]{1,3}) on its first run, so it can never give a verdict \(0 or 1\))(: .*)?$`)
 )
 
-// checksResumedMessage is the message of ChecksUnknown once it is False.
-const checksResumedMessage = "the script that gave no verdict is no longer current"
-
-// What a text becomes when its place says the controller wrote it but its words are none the controller
-// is known to have used: such a text is replaced as a whole, never kept.
+// The messages of ChecksUnknown once it is False: the script is another one, or it is tried again (see retryLogs).
 const (
-	unknownMessageHead  = "the script gave no verdict"
-	unknownFeedbackHead = "a check gave no verdict on its first run"
+	checksResumedMessage = "the script that gave no verdict is no longer current"
+	checksRetriedMessage = "the script runs again: it may not have been allowed to read pods' logs, and that can have changed"
 )
+
+// unknownMessageHead begins the ChecksUnknown message whose words are none the controller is known to have used: only the
+// controller writes that condition, so such a message is replaced as a whole.
+const unknownMessageHead = "the script gave no verdict"
 
 const stoppedSuffix = "; it no longer runs: spec.applied, spec.closed or spec.reanalysis moves the incident"
 
@@ -96,6 +100,9 @@ func cleanMessage(m string, st metav1.ConditionStatus) string {
 		return ""
 	}
 	if st != metav1.ConditionTrue {
+		if m == checksRetriedMessage {
+			return m
+		}
 		return checksResumedMessage
 	}
 	if p := storedMessage.FindStringSubmatch(m); p != nil {
@@ -104,16 +111,24 @@ func cleanMessage(m string, st metav1.ConditionStatus) string {
 	return checksUnknownMessage(unknownMessageHead)
 }
 
-// cleanFeedback is the feedback f of a CheckNoVerdict request without what a run printed. The controller
-// files these requests, so feedback in other words than its own is replaced; empty stays empty.
+// cleanFeedback is the feedback f of a CheckNoVerdict request without what a run printed, in today's form. Feedback that does not
+// begin with the sentence earlier versions wrote is somebody else's and stays as it is.
 func cleanFeedback(f string) string {
-	if f == "" {
-		return ""
+	p := storedFeedback.FindStringSubmatch(f)
+	if p == nil {
+		return f
 	}
-	if p := storedFeedback.FindStringSubmatch(f); p != nil {
-		return noVerdictText(p[1])
+	return noVerdictText(p[2] + ": exit " + p[3] + firstRunTail)
+}
+
+// cleanPersonFeedback is cleanFeedback for an answered request recorded with the cause Person: a writer that did not know the cause
+// CheckNoVerdict recorded the controller's requests as a person's. What follows the controller's sentence goes, the sentence stays.
+func cleanPersonFeedback(f string) string {
+	p := storedFeedback.FindStringSubmatch(f)
+	if p == nil || p[4] == "" {
+		return f
 	}
-	return noVerdictText(unknownFeedbackHead)
+	return noVerdictText(p[1])
 }
 
 // scrubStatus takes out of inc's status what an earlier version copied there from a check's output,
@@ -127,7 +142,11 @@ func scrubStatus(inc *v1alpha1.Incident) bool {
 	}
 	if lc := inc.Status.LastChecks; lc != nil {
 		for _, c := range []*v1alpha1.LastCheck{lc.Precondition, lc.Apply, lc.Verify} {
-			if c != nil && c.Output != "" && !ownOutput.MatchString(c.Output) {
+			switch {
+			case c == nil || c.Output == "" || ownOutput.MatchString(c.Output):
+			case c.Exit == nil && oldNoExit.MatchString(c.Output):
+				set(&c.Output, outputOf(nil, c.Output))
+			default:
 				set(&c.Output, outputNotStored)
 			}
 		}
@@ -137,8 +156,13 @@ func scrubStatus(inc *v1alpha1.Incident) bool {
 			set(&c.Message, cleanMessage(c.Message, c.Status))
 		}
 	}
-	if r := inc.Status.Reanalysis; r != nil && r.Cause == v1alpha1.ReanalysisCauseCheckNoVerdict {
-		set(&r.Feedback, cleanFeedback(r.Feedback))
+	if r := inc.Status.Reanalysis; r != nil {
+		switch r.Cause {
+		case v1alpha1.ReanalysisCauseCheckNoVerdict:
+			set(&r.Feedback, cleanFeedback(r.Feedback))
+		case v1alpha1.ReanalysisCausePerson, "": // the default is Person
+			set(&r.Feedback, cleanPersonFeedback(r.Feedback))
+		}
 	}
 	return changed
 }

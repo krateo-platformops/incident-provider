@@ -3,6 +3,7 @@ package incident
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -78,9 +79,37 @@ func TestNoVerdictReanalysisDue(t *testing.T) {
 
 func TestNoVerdictFeedback(t *testing.T) {
 	got := noVerdictFeedback(firstNoVerdict{script: v1alpha1.ScriptVerify, exit: 2})
-	want := "verify exited 2 on its first run, so it can never give a verdict (0 or 1); " + outputNotStored
+	want := "verify: exit 2: the first run gave no verdict (0 or 1), so the script can never give one; " + outputNotStored
 	if got != want {
 		t.Errorf("feedback\n got %q\nwant %q", got, want)
+	}
+}
+
+// What the writer (alert-provider 0.2.121 and later) keeps of the feedback is what this expression finds, copied from it: the script
+// and its exit code. Asked of the real sentences, with every reason, and of a request an earlier version stored.
+func TestTheWriterReadsTheFeedback(t *testing.T) {
+	writer := regexp.MustCompile(`(?m)^(precondition|verify): exit [0-9]{1,3}\b`)
+	whys := []string{""}
+	for _, why := range wrapperReasons {
+		whys = append(whys, why)
+	}
+	for _, s := range []v1alpha1.Script{v1alpha1.ScriptPrecondition, v1alpha1.ScriptVerify} {
+		for _, why := range whys {
+			f := noVerdictFeedback(firstNoVerdict{script: s, exit: wrapperExit, why: why})
+			if got := writer.FindAllString(f, -1); len(got) != 1 || got[0] != string(s)+": exit 70" {
+				t.Errorf("the writer finds %q in %q", got, f)
+			}
+			if !strings.Contains(f, why) {
+				t.Errorf("%q lacks the reason %q", f, why)
+			}
+		}
+		old := string(s) + " exited 2 on its first run, so it can never give a verdict (0 or 1): PLANTED"
+		if got := writer.FindAllString(old, -1); got != nil {
+			t.Fatalf("the control: the writer already found %q in the earlier sentence", got)
+		}
+		if got := writer.FindAllString(cleanFeedback(old), -1); len(got) != 1 || got[0] != string(s)+": exit 2" {
+			t.Errorf("the writer finds %q in the cleaned request %q", got, cleanFeedback(old))
+		}
 	}
 }
 
@@ -132,7 +161,7 @@ func TestAFirstRunWithoutAVerdictRequestsAReanalysis(t *testing.T) {
 	if req["cause"] != string(v1alpha1.ReanalysisCauseCheckNoVerdict) {
 		t.Errorf("cause %v", req["cause"])
 	}
-	if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "precondition exited 2 on its first run") ||
+	if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "precondition: exit 2: ") ||
 		strings.Contains(fb, "doesn't have a resource type") {
 		t.Errorf("feedback %q", fb)
 	}
@@ -266,7 +295,7 @@ func TestAFinishedProbe(t *testing.T) {
 				t.Fatalf("request %v, want one %t", req, c.request)
 			}
 			if c.request {
-				if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "verify exited 2 on its first run") || strings.Contains(fb, jqScopingStderr) {
+				if fb, _ := req["feedback"].(string); !strings.HasPrefix(fb, "verify: exit 2: ") || strings.Contains(fb, jqScopingStderr) {
 					t.Errorf("feedback %q", fb)
 				}
 			}

@@ -3,6 +3,7 @@ package incident
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -143,6 +144,21 @@ func syncChecksUnknown(inc *v1alpha1.Incident, now time.Time) {
 		Message:            checksResumedMessage,
 		LastTransitionTime: metav1.NewTime(now).Rfc3339Copy(),
 	})
+}
+
+// retryLogs lets a script run again that stopped because it could not read a pod's log: the right may be there now. The chart
+// restarts the controller when the namespaces with that right change, so a script that stopped before this controller started
+// (started) gets a new streak; without the right it stops again. The exit code stays until a run gives another.
+func retryLogs(inc *v1alpha1.Incident, started, now time.Time) {
+	s := scriptOf(inc.Status.State)
+	c := inc.GetCondition(v1alpha1.TypeChecksUnknown)
+	if s == "" || !stopped(inc, s) || !c.LastTransitionTime.Time.Before(started) || !strings.Contains(c.Message, "; "+wrapperReasons["nologs"]+"; ") {
+		return
+	}
+	at := metav1.NewTime(now).Rfc3339Copy()
+	(*slot(inc.Status.LastChecks, s)).NoVerdict = &v1alpha1.NoVerdict{Runs: 1, Since: at, Last: at}
+	inc.SetConditions(prv1.Condition{Type: v1alpha1.TypeChecksUnknown, Status: metav1.ConditionFalse,
+		Reason: v1alpha1.ReasonChecksResumed, Message: checksRetriedMessage, LastTransitionTime: at})
 }
 
 // scriptBody is the bash source of a script: from spec.confinedHowToFix for a tenant incident,

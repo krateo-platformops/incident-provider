@@ -90,12 +90,15 @@ func noVerdictReanalysisDue(inc *v1alpha1.Incident) bool {
 	return ok && n < v1alpha1.NoVerdictReanalysisBudget
 }
 
-// noVerdictFeedback is the request's feedback: the script and its exit code. What it printed is not
-// stored (see output.go).
+// firstRunTail follows "<script>: exit <code>" in the feedback.
+const firstRunTail = ": the first run gave no verdict (0 or 1), so the script can never give one"
+
+// noVerdictFeedback is the request's feedback: the script, its exit code and the controller's reason. What it printed is not
+// stored (see output.go). The writer looks for a line that begins "<script>: exit <code>", so the sentence begins that way.
 func noVerdictFeedback(f firstNoVerdict) string {
-	head := fmt.Sprintf("%s exited %d on its first run, so it can never give a verdict (0 or 1)", f.script, f.exit)
+	head := fmt.Sprintf("%s: exit %d%s", f.script, f.exit, firstRunTail)
 	if f.why != "" {
-		head += ": " + f.why
+		head += "; " + f.why
 	}
 	return noVerdictText(head)
 }

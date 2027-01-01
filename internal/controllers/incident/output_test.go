@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	prv1 "github.com/krateo-platformops/provider-runtime/apis/common/v1"
@@ -60,7 +61,7 @@ func TestScrubKeepsOwnTexts(t *testing.T) {
 			t.Errorf("why %q: the controller's own text was changed: %+v", why, inc.Status)
 		}
 		inc.Status.LastChecks.Precondition.Output = "PLANTED"
-		inc.Spec.Reanalysis.Feedback += "\nPLANTED"
+		inc.Spec.Reanalysis.Feedback = "verify exited 70 on its first run, so it can never give a verdict (0 or 1): PLANTED"
 		if !scrubStatus(inc) || !scrubSpec(inc) || inc.Status.LastChecks.Precondition.Output != outputNotStored || strings.Contains(inc.Spec.Reanalysis.Feedback, "PLANTED") {
 			t.Errorf("why %q: planted output was left: %+v %+v", why, inc.Status.LastChecks.Precondition, inc.Spec.Reanalysis)
 		}
@@ -154,9 +155,10 @@ func TestScrubStoredTexts(t *testing.T) {
 		}
 	}
 
+	const sentence = "verify exited 2 on its first run, so it can never give a verdict (0 or 1)"
 	for in, want := range map[string]string{
-		"verify exited 2 on its first run, so it can never give a verdict (0 or 1): " + planted: noVerdictText("verify exited 2 on its first run, so it can never give a verdict (0 or 1)"),
-		"other words: " + planted: noVerdictText(unknownFeedbackHead),
+		sentence + ": " + planted: noVerdictFeedback(firstNoVerdict{script: v1alpha1.ScriptVerify, exit: 2}),
+		sentence:                  noVerdictFeedback(firstNoVerdict{script: v1alpha1.ScriptVerify, exit: 2}),
 	} {
 		inc := newIncident(v1alpha1.StateOpen)
 		inc.Spec.Reanalysis = &v1alpha1.ReanalysisRequest{Cause: v1alpha1.ReanalysisCauseCheckNoVerdict, Feedback: in}
@@ -171,6 +173,121 @@ func TestScrubStoredTexts(t *testing.T) {
 		inc.Spec.Reanalysis = &v1alpha1.ReanalysisRequest{Cause: v1alpha1.ReanalysisCausePerson, Feedback: in}
 		if scrubSpec(inc) || inc.Spec.Reanalysis.Feedback != in {
 			t.Errorf("a person's feedback was changed to %q", inc.Spec.Reanalysis.Feedback)
+		}
+	}
+
+	// An answered request that an earlier writer recorded as a person's: cut after the controller's sentence, and only when it begins with it.
+	for _, tc := range []struct {
+		cause    v1alpha1.ReanalysisCause
+		in, want string
+	}{
+		{v1alpha1.ReanalysisCausePerson, sentence + ": " + planted, sentence + "; " + outputNotStored},
+		{"", sentence + ": " + planted, sentence + "; " + outputNotStored},
+		{v1alpha1.ReanalysisCausePerson, sentence, sentence},
+		{v1alpha1.ReanalysisCausePerson, "I saw this: " + sentence + ": words", "I saw this: " + sentence + ": words"},
+		{v1alpha1.ReanalysisCausePerson, "verify exited 2 on its first run, see below", "verify exited 2 on its first run, see below"},
+		{v1alpha1.ReanalysisCauseApplyActionStale, sentence + ": words", sentence + ": words"},
+		{v1alpha1.ReanalysisCauseCheckNoVerdict, "please look at the second pod", "please look at the second pod"},
+	} {
+		inc := newIncident(v1alpha1.StateOpen)
+		inc.Status.Reanalysis = &v1alpha1.Reanalysis{Cause: tc.cause, Feedback: tc.in}
+		if changed := scrubStatus(inc); inc.Status.Reanalysis.Feedback != tc.want || changed != (tc.in != tc.want) {
+			t.Errorf("cause %q, %q: got %q (changed %t), want %q", tc.cause, tc.in, inc.Status.Reanalysis.Feedback, changed, tc.want)
+		}
+		if scrubStatus(inc) {
+			t.Errorf("cause %q, %q: a second pass changed it again", tc.cause, tc.in)
+		}
+	}
+	inc := newIncident(v1alpha1.StateOpen)
+	inc.Spec.Reanalysis = &v1alpha1.ReanalysisRequest{Cause: v1alpha1.ReanalysisCauseCheckNoVerdict, Feedback: "please look at the second pod"}
+	if scrubSpec(inc) {
+		t.Errorf("a pending request in somebody else's words was changed to %q", inc.Spec.Reanalysis.Feedback)
+	}
+}
+
+// Earlier versions stored their own reason for a run without an exit code, and a run's output only with one. The reason stays, with
+// today's ending; the same words next to an exit code were printed by the run and go.
+func TestScrubKeepsTheReasonWithoutAnExitCode(t *testing.T) {
+	const deadline, late = "the check was stopped at its 1m0s deadline", "the check did not finish within 2m0s of its pod's creation"
+	for _, tc := range []struct {
+		name     string
+		exit     *int32
+		in, want string
+	}{
+		{"the deadline", nil, deadline, deadline + "; " + outputNotStored},
+		{"never finished", nil, late, late + "; " + outputNotStored},
+		{"the same words with an exit code", exit(2), deadline, outputNotStored},
+		{"more than the sentence", nil, deadline + " PLANTED", outputNotStored},
+		{"a second line", nil, deadline + "\nPLANTED", outputNotStored},
+		{"other words", nil, "PLANTED", outputNotStored},
+	} {
+		inc := newIncident(v1alpha1.StateVerifying, withLastChecks(v1alpha1.LastChecks{Verify: streakOf(withOutput(lc(tc.exit, 0), tc.in), 2, 0, time.Minute)}))
+		want := inc.Status.DeepCopy()
+		want.LastChecks.Verify.Output = tc.want
+		if !scrubStatus(inc) || !equality.Semantic.DeepEqual(&inc.Status, want) {
+			t.Errorf("%s: got %+v, want %+v", tc.name, inc.Status.LastChecks.Verify, want.LastChecks.Verify)
+		}
+		if scrubStatus(inc) {
+			t.Errorf("%s: a second pass changed it again: %q", tc.name, inc.Status.LastChecks.Verify.Output)
+		}
+	}
+}
+
+// A script that stopped because it could not read a log runs again when a controller started later; every other one stays stopped.
+func TestRetryLogs(t *testing.T) {
+	c := cfg
+	c.NoVerdictRuns = 2
+	stop := func(why string) *v1alpha1.Incident {
+		inc := newIncident(v1alpha1.StateVerifying, withVerifyingSince(0))
+		for i := range 2 {
+			at := t0.Add(time.Duration(i+1) * time.Minute)
+			record(inc, c, result{script: v1alpha1.ScriptVerify, exit: exit(wrapperExit), why: why, at: at}, at)
+		}
+		if !stopped(inc, v1alpha1.ScriptVerify) {
+			t.Fatalf("the script did not stop: %+v", inc.Status)
+		}
+		return inc
+	}
+	now := t0.Add(time.Hour)
+	for _, tc := range []struct {
+		name    string
+		why     string
+		started time.Time
+		again   bool
+	}{
+		{"no right to read a log, stopped before the start", wrapperReasons["nologs"], now.Add(-time.Second), true},
+		{"stopped since the start", wrapperReasons["nologs"], t0, false},
+		{"another reason", wrapperReasons["noanswer"], now.Add(-time.Second), false},
+		{"no reason", "", now.Add(-time.Second), false},
+	} {
+		inc := stop(tc.why)
+		before := inc.Status.DeepCopy()
+		retryLogs(inc, tc.started, now)
+		syncChecksUnknown(inc, now)
+		if got := currentScript(c.Tenancy, inc) == v1alpha1.ScriptVerify; got != tc.again {
+			t.Errorf("%s: runs again %t, want %t", tc.name, got, tc.again)
+		}
+		if !tc.again {
+			if !equality.Semantic.DeepEqual(before, &inc.Status) {
+				t.Errorf("%s: the status changed: %+v", tc.name, inc.Status)
+			}
+			continue
+		}
+		if scrubStatus(inc) {
+			t.Errorf("the message was changed again: %+v", inc.GetCondition(v1alpha1.TypeChecksUnknown))
+		}
+		if firstRun(inc, v1alpha1.ScriptVerify) {
+			t.Error("the next run would count as the analysis' first and ask for a new analysis")
+		}
+		denied := inc.DeepCopy()
+		at := now.Add(time.Minute)
+		record(denied, c, result{script: v1alpha1.ScriptVerify, exit: exit(wrapperExit), why: tc.why, at: at}, at)
+		if retryLogs(denied, tc.started, at); !stopped(denied, v1alpha1.ScriptVerify) {
+			t.Error("still without the right, it did not stop again")
+		}
+		record(inc, c, result{script: v1alpha1.ScriptVerify, exit: exit(0), at: at}, at)
+		if inc.Status.State != v1alpha1.StateResolved {
+			t.Errorf("with the right, its verdict did not count: %s", inc.Status.State)
 		}
 	}
 }
