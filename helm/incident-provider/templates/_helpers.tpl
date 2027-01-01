@@ -111,6 +111,15 @@ found) cannot tell, and binds all.
 {{- dict "bind" $bind "missing" $missing | toJson -}}
 {{- end }}
 
+{{/*
+The checks run in a namespace that holds nothing but them. Only the release namespace can be told apart when the chart renders.
+*/}}
+{{- define "incident-provider.requireChecksNamespace" -}}
+{{- if eq .Values.checks.namespace .Release.Namespace }}
+{{- fail "checks.namespace is the release namespace: give the checks a namespace of their own, which holds nothing else. Leave checks.namespace out (krateo-incident-checks) or name another one." }}
+{{- end }}
+{{- end }}
+
 {{- define "incident-provider.checkReaderRole" -}}
 {{- printf "%s-check-reader" (include "incident-provider.name" .) }}
 {{- end }}

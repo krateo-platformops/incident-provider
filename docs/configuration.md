@@ -82,7 +82,7 @@ pod, and `KUBECONFIG=/kube/config`; its deadline is `-apply-timeout`.
 | `apply.ttl` | `720h` | how long a finished IncidentApply is kept |
 | `apply.credentialsNamespace` | `""` (the release namespace) | where authn writes `<username>-clientconfig` |
 | `apply.credentialsRole` | `true` | the Role and RoleBinding with which the controller reads the Secrets of that namespace; `false` renders neither, see [below](#the-right-to-read-login-credentials) |
-| `checks.namespace` | `krateo-incident-checks` | where check and apply pods run |
+| `checks.namespace` | `krateo-incident-checks` | where check and apply pods run. Give the checks a namespace of their own, which holds nothing else; the release namespace is refused |
 | `checks.createNamespace`, `checks.namespacePodSecurity` | `true`, `restricted` | create it, with `pod-security.kubernetes.io/enforce: restricted` (and `enforce-version: latest`); empty `checks.namespacePodSecurity` writes no pod-security label, for a platform that labels every namespace itself (a vCluster with `policies.podSecurityStandard` does, and two writers of one label are redeployed over and over) |
 | `checks.timeoutSeconds` | `60` | the check deadline |
 | `checks.serviceAccount` | `incident-check` | the check pods' identity |
