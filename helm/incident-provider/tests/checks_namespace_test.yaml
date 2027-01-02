@@ -1,0 +1,22 @@
+suite: the checks' namespace
+templates:
+  - templates/checks.yaml
+release:
+  name: incident-provider
+  namespace: krateo-system
+set:
+  checks.networkPolicy.enabled: false
+tests:
+  - it: refuses the release namespace, and says what to do
+    set: {checks.namespace: krateo-system}
+    asserts:
+      - failedTemplate: {errorPattern: 'checks.namespace is the release namespace: give the checks a namespace of their own'}
+  - it: takes any other one
+    set: {checks.namespace: my-checks}
+    documentSelector: {path: kind, value: ServiceAccount}
+    asserts:
+      - equal: {path: metadata.namespace, value: my-checks}
+  - it: takes the default
+    documentSelector: {path: kind, value: ServiceAccount}
+    asserts:
+      - equal: {path: metadata.namespace, value: krateo-incident-checks}

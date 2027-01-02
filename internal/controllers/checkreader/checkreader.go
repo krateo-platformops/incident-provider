@@ -1,7 +1,8 @@
 // Package checkreader keeps the check pods' read access current. The rules of one ClusterRole,
 // bound to the check service account, grant get, list and watch on every resource the API server
 // serves except Secrets and subresources, rewritten from discovery so a resource installed later is
-// readable too. The tenant role also gets a pod's log.
+// readable too. The tenant role also gets a pod's log. The chart's admission policy
+// <name>-read-roles limits what the controller may write into these roles to exactly that.
 package checkreader
 
 import (
@@ -22,8 +23,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	"github.com/krateo-platformops/plumbing/kubeutil/event"
+	"github.com/krateo-platformops/plumbing/kubeutil/eventrecorder"
 	"github.com/krateo-platformops/provider-runtime/pkg/logging"
 )
+
+// ReasonRoleRefused is the reason of the Warning Event on a ClusterRole whose new rules the API
+// server refused. The role keeps the rules it has.
+const ReasonRoleRefused event.Reason = "ReadRoleRefused"
+
+const actionRefresh event.Action = "RefreshReadRole"
 
 // verbs are the verbs every rule grants.
 var verbs = []string{"get", "list", "watch"}
@@ -47,13 +56,17 @@ func Setup(mgr ctrl.Manager, o Options) error {
 	if err != nil {
 		return fmt.Errorf("discovery client: %w", err)
 	}
-	r := &refresher{o: o, disco: disco, reader: mgr.GetAPIReader(), writer: mgr.GetClient()}
+	rec, err := eventrecorder.Create(context.Background(), mgr.GetConfig(), "check-reader", nil)
+	if err != nil {
+		return fmt.Errorf("event recorder: %w", err)
+	}
+	r := &refresher{o: o, disco: disco, reader: mgr.GetAPIReader(), writer: mgr.GetClient(), rec: event.NewAPIRecorder(rec)}
 	return mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 		t := time.NewTicker(o.Interval)
 		defer t.Stop()
 		for {
 			if err := r.sync(ctx); err != nil {
-				o.Log.Info("check reader role not refreshed", "role", o.Role, "tenantRole", o.TenantRole, "error", err.Error())
+				o.Log.Error(err, "check reader role not refreshed", "role", o.Role, "tenantRole", o.TenantRole)
 			}
 			select {
 			case <-ctx.Done():
@@ -71,6 +84,7 @@ type refresher struct {
 	// so it cannot list them for an informer.
 	reader client.Reader
 	writer client.Writer
+	rec    event.Recorder
 }
 
 // sync writes the rules of each role from discovery when they differ. A group discovery could not
@@ -116,16 +130,20 @@ func (r *refresher) write(ctx context.Context, name string, rules func([]rbacv1.
 	}
 	role.Rules = want
 	if err := r.writer.Update(ctx, role); err != nil {
+		if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) {
+			err = fmt.Errorf("the API server refused the new rules of ClusterRole %s, it keeps the ones it has: %w", name, err)
+			r.rec.Event(role, event.Warning(ReasonRoleRefused, actionRefresh, err))
+		}
 		return err
 	}
 	r.o.Log.Info("check reader role refreshed", "role", name, "groups", len(want))
 	return nil
 }
 
-// excluded says a resource is never granted: Secrets hold credentials, in whatever group serves
-// them.
+// excluded says a resource is never granted by a rule from discovery: Secrets hold credentials, in
+// whatever group serves them, a subresource reads past the object, and a wildcard covers both.
 func excluded(name string) bool {
-	return name == "secrets"
+	return name == "secrets" || strings.ContainsAny(name, "/*")
 }
 
 // Rules grants get, list and watch on every resource in lists that can be read, one rule per API
@@ -159,7 +177,7 @@ func rulesOf(lists []*metav1.APIResourceList, namespacedOnly bool) []rbacv1.Poli
 			continue
 		}
 		for _, res := range l.APIResources {
-			if strings.Contains(res.Name, "/") || excluded(res.Name) || namespacedOnly && !res.Namespaced ||
+			if excluded(res.Name) || namespacedOnly && !res.Namespaced ||
 				!slices.Contains(res.Verbs, "get") && !slices.Contains(res.Verbs, "list") {
 				continue
 			}

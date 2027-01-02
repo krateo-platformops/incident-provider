@@ -430,6 +430,64 @@ echo "$rec" | jq -e '[.data[]] | any(contains("apply-ran-as: alice"))' >/dev/nul
 [ "$(kubectl auth can-i get configmaps -n krateo-incident-records --as system:serviceaccount:tenant-f:default)" = no ] || fail "a tenant service account can read the records namespace"
 echo "PASS: the apply ran as alice; its output is in krateo-incident-records/$ref, not in the IncidentApply, and no tenant can read the records namespace"
 
+echo "== the right to read login credentials given by Secret name (apply.credentialsRole false)"
+# jo.doe's Secret can have two names, jo.doe-clientconfig and jodoe-clientconfig. It is under the second one.
+key="$(openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null)" || fail "cannot make a key"
+csr="$(openssl req -new -key <(printf '%s\n' "$key") -subj /CN=jo.doe 2>/dev/null)" || fail "cannot make a request"
+need kubectl apply -f - <<YAML
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata: {name: jo.doe}
+spec:
+  request: $(printf '%s\n' "$csr" | base64 | tr -d '\n')
+  signerName: kubernetes.io/kube-apiserver-client
+  expirationSeconds: 86400
+  usages: [client auth]
+YAML
+need kubectl certificate approve jo.doe
+signed() { [ -n "$(kubectl get csr jo.doe -o jsonpath='{.status.certificate}')" ]; }
+until_ok 60 "the certificate for jo.doe" signed
+cert="$(kubectl get csr jo.doe -o jsonpath='{.status.certificate}' | base64 -d)"
+need kubectl -n "$PLATFORM_NS" create secret generic jodoe-clientconfig \
+  --from-literal=client-certificate-data="$cert" --from-literal=client-key-data="$key"
+unset key
+need kubectl -n tenant-f create rolebinding incident-operator-jo --role=incident-operator --user=jo.doe
+run_as_jo() { # run_as_jo <run>: an incident and a request of jo.doe for it; waits for the end
+  kubectl apply -f - <<YAML || fail "incident $1"
+apiVersion: observability.krateo.io/v1alpha1
+kind: Incident
+metadata: {name: $1, namespace: tenant-f, labels: {observability.krateo.io/analysis: human}}
+spec:
+  alertRef: {name: $1, namespace: tenant-f}
+  confinedHowToFix: {precondition: "exit 42", apply: "kubectl auth whoami"}
+YAML
+  need kubectl -n tenant-f patch incident "$1" --subresource=status --type=merge -p '{"status":{"state":"Open"}}'
+  kubectl --as=jo.doe apply -f - <<YAML || fail "request $1"
+apiVersion: observability.krateo.io/v1alpha1
+kind: IncidentApply
+metadata: {name: $1, namespace: tenant-f}
+spec: {incidentRef: {name: $1}}
+YAML
+  until_ok 240 "the run $1 to finish" bash -c "case \"\$(kubectl -n tenant-f get incidentapply $1 -o jsonpath='{.status.phase}')\" in Succeeded|Failed|Rejected) true;; *) false;; esac"
+  outcome="$(kubectl -n tenant-f get incidentapply "$1" -o jsonpath='{.status.phase}: {.status.message}')"; echo "$1: $outcome"
+}
+may_read() { kubectl auth can-i get "secrets/$1" -n "$PLATFORM_NS" --as "system:serviceaccount:$PLATFORM_NS:incident-provider" 2>/dev/null; }
+[ "$(may_read jodoe-clientconfig)" = yes ] || fail "CONTROL: by default the controller may read the Secret"
+run_as_jo jo-default
+case "$outcome" in Succeeded:*) echo "PASS: by default the run finds the Secret under its second name";; *) fail "by default: $outcome";; esac
+need helm upgrade incident-provider "$chart" -n "$PLATFORM_NS" --reuse-values --wait --timeout 5m --set apply.credentialsRole=false
+without() { [ "$(may_read jodoe-clientconfig)" = no ]; }
+until_ok 30 "the right to go with the Role" without
+run_as_jo jo-no-right
+case "$outcome" in "Rejected: "*"try again in a few minutes"*) echo "PASS: without a right the run is rejected with \"try again in a few minutes\"";; *) fail "without a right: $outcome";; esac
+need kubectl -n "$PLATFORM_NS" create role credentials-by-name --verb=get --resource=secrets --resource-name=jodoe-clientconfig
+need kubectl -n "$PLATFORM_NS" create rolebinding credentials-by-name --role=credentials-by-name --serviceaccount="$PLATFORM_NS:incident-provider"
+with() { [ "$(may_read jodoe-clientconfig)" = yes ]; }
+until_ok 30 "the right by name" with
+[ "$(may_read jo.doe-clientconfig)" = no ] || fail "CONTROL: the first name has no right of its own"
+run_as_jo jo-by-name
+case "$outcome" in Succeeded:*) echo "PASS: with a right on the second name only, a 403 on the first one does not stop the run";; *) fail "with a right by name: $outcome";; esac
+
 echo "== deleting tenant-a removes its service account and RoleBinding"
 need kubectl delete namespace tenant-a --wait=false
 gone() { ! kubectl -n "$CHECKS_NS" get serviceaccount "$sa"; }

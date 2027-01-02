@@ -29,9 +29,10 @@ import (
 // aggregateLabel is what puts a ClusterRole into the tenant reader (krateo-capability-roles).
 const aggregateLabel = "rbac.krateo.io/aggregate-to-tenant-reader"
 
-// renderedRoles are the ClusterRoles templates/user-roles.yaml renders, by name. helm is required in
-// CI (CI=true, which GitHub Actions sets); elsewhere its absence skips.
-func renderedRoles(t *testing.T) map[string]*rbacv1.ClusterRole {
+// rendered are the documents the chart's template file renders, released as incident-provider in
+// krateo-system. helm is required in CI (CI=true, which GitHub Actions sets); elsewhere its absence
+// skips.
+func rendered(t *testing.T, file string, args ...string) []string {
 	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -52,12 +53,19 @@ func renderedRoles(t *testing.T) map[string]*rbacv1.ClusterRole {
 	if err := os.WriteFile(chart, bytes.ReplaceAll(raw, []byte("CHART_VERSION"), []byte("0.0.0")), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(helm, "template", "t", dst, "--namespace", "krateo-system", "--show-only", "templates/user-roles.yaml").CombinedOutput()
+	args = append([]string{"template", "incident-provider", dst, "--namespace", "krateo-system", "--show-only", "templates/" + file}, args...)
+	out, err := exec.Command(helm, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
+	return strings.Split(string(out), "\n---")
+}
+
+// renderedRoles are the ClusterRoles templates/user-roles.yaml renders, by name.
+func renderedRoles(t *testing.T) map[string]*rbacv1.ClusterRole {
+	t.Helper()
 	roles := map[string]*rbacv1.ClusterRole{}
-	for _, doc := range strings.Split(string(out), "\n---") {
+	for _, doc := range rendered(t, "user-roles.yaml") {
 		role := &rbacv1.ClusterRole{}
 		if err := yaml.Unmarshal([]byte(doc), role); err != nil {
 			t.Fatalf("rendered document does not parse: %v\n%s", err, doc)

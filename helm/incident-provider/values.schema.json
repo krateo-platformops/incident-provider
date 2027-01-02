@@ -55,6 +55,10 @@
         "timeoutSeconds": { "type": "integer", "minimum": 1 },
         "ttl": { "type": "string", "pattern": "^[0-9]+(ns|us|ms|s|m|h)$" },
         "credentialsNamespace": { "type": "string" },
+        "credentialsRole": {
+          "type": "boolean",
+          "description": "Whether the chart gives the controller get on the Secrets of the credentials namespace. false: no Role and no RoleBinding, the right is given elsewhere, Secret by Secret."
+        },
         "recordsNamespace": { "type": "string", "minLength": 1, "description": "Namespace holding the output of tenant IncidentApply runs. Tenants must not read it." },
         "createRecordsNamespace": { "type": "boolean" },
         "recordsNamespacePodSecurity": { "type": "string", "enum": ["", "privileged", "baseline", "restricted"], "description": "Pod-security enforce label the chart writes on the records namespace; empty: not written (the platform labels it). A ResourceQuota pods: 0 keeps pods out either way." }

@@ -1,3 +1,4 @@
+{{- include "incident-provider.requireChecksNamespace" . }}
 {{- $name := include "incident-provider.name" . }}
 {{- if .Values.checks.createNamespace }}
 apiVersion: v1

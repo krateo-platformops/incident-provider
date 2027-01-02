@@ -55,9 +55,9 @@ rules:
     resources: ["events"]
     verbs: ["create", "patch"]
   # The check pods' read access: the rules of these two roles, the platform one and the tenant one.
-  # escalate, because they grant reads the controller does not hold itself. The admission policy
-  # The controller writes the rules of these roles from discovery, which is why it needs escalate
-  # (docs/configuration.md says why they are not static, and the residual risk).
+  # The controller writes them from discovery, and needs escalate because they grant reads it does not
+  # hold itself (docs/configuration.md says why they are not static). The admission policy
+  # {{ include "incident-provider.readRolesPolicyName" . }} limits what it may write into them.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]
     resourceNames: [{{ include "incident-provider.checkReaderRole" . | quote }}, {{ include "incident-provider.tenantReaderRole" . | quote }}]
@@ -163,9 +163,12 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "incident-provider.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- /* Compared with false: an upgrade with --reuse-values from a version without the value keeps the Role. */}}
+{{- if ne (toString .Values.apply.credentialsRole) "false" }}
 ---
 # The <username>-clientconfig Secrets authn writes at login: the client certificate an apply script
-# runs with. This reads every user's credentials, as snowplow does.
+# runs with. This reads every user's credentials, as snowplow does. Not rendered with
+# apply.credentialsRole false: the right is then given elsewhere, Secret by Secret.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -193,6 +196,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "incident-provider.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- if .Values.controller.leaderElection }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
