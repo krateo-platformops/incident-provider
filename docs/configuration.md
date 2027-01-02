@@ -260,7 +260,9 @@ the controller asks again for five seconds, because a right given by name follow
 the Secret by a moment; then the run is rejected with "the access of <username>
 is not ready yet: try again in a few minutes; if it stays so, log in again". A
 user who never logged in gets the same answer there. If every name is answered
-404, the answer is "log in again", at once.
+404, the answer is "log in again", at once. While it waits, the run keeps one of
+the controller's `controller.maxReconcileRate` workers for these requests (5 by
+default), so many such runs at once queue up.
 
 ### What the controller may write into the read roles
 
@@ -291,7 +293,31 @@ kubectl get events -A --field-selector reason=ReadRoleRefused
 
 An `aggregationRule` added to one of the two roles by hand has that effect, and
 the Event says so: take it out, and the next renewal writes the role again. To give the checks more than
-these reads, name a role of your own in `checks.clusterRoles`.
+these reads, name a role of your own in `checks.clusterRoles`. The limits hold
+while the policy and its binding are in the cluster.
+
+### With core-provider's RBAC policy set to Deny
+
+core-provider's `cdcRBACPolicy` looks at the roles a composition writes. With its
+default, `Warn,Audit`, there is nothing to do. With `Deny` it refuses a role that
+carries `escalate` or `bind`. The ClusterRole `incident-provider` carries both, on
+roles given by name, so this release needs an exception in core-provider's values,
+set before the switch to `Deny`:
+
+```yaml
+cdcRBACPolicy:
+  exceptions:
+    - ClusterRole//incident-provider/<release>
+```
+
+`<release>` is the name of the Helm release, which core-provider chooses:
+
+```sh
+kubectl get clusterrole incident-provider -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}'
+```
+
+Without the exception an install or upgrade of this chart stops at that role, and
+the composition's conditions say so.
 
 ## Roles for people
 
